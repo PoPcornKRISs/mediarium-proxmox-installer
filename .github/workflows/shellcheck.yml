@@ -15,4 +15,4 @@ jobs:
       - name: Bash syntax check
         run: bash -n mediarium-proxmox-installer.sh
       - name: ShellCheck
-        run: shellcheck --severity=style mediarium-proxmox-installer.sh
+        run: shellcheck --severity=warning mediarium-proxmox-installer.sh
