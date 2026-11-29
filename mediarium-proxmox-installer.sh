@@ -99,25 +99,25 @@ configure(){
   sleep 3
   pct exec "$CTID" -- bash -lc 'apt-get update && apt-get install -y ca-certificates curl setpriv'
   pct exec "$CTID" -- bash -lc 'install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
-  # Verify the bind mount and the exact paths before deploying the application.
+  # Verify write access and hardlinks in the same process so cleanup is reliable.
   pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
-    for d in /data /data/downloads /data/movies /data/tv-shows; do
+    for d in /data /data/downloads /data/completed /data/intermediate /data/movies /data/tv-shows; do
       test -d "$d" || { echo "Missing expected directory: $d" >&2; exit 1; }
+      probe="$d/.mediarium-write-test"
+      : > "$probe"
+      rm -f "$probe"
+      echo "WRITE OK: $d"
     done
     a=/data/downloads/.mediarium-hardlink-test
     b=/data/movies/.mediarium-hardlink-test
     cleanup(){ rm -f "$a" "$b"; }
     trap cleanup EXIT
-    printf "mediarium-test\\n" > "$a'
-  pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
-    a=/data/downloads/.mediarium-hardlink-test
-    b=/data/movies/.mediarium-hardlink-test
+    printf "mediarium-test\\n" > "$a"
     ln "$a" "$b"
     ia=$(stat -c %i "$a"); ib=$(stat -c %i "$b")
     [[ "$ia" == "$ib" ]] || { echo "Hardlink inode mismatch" >&2; exit 1; }
-    printf "Hardlink test passed: inode %s\\n" "$ia"
-    rm -f "$a" "$b"
-    trap - EXIT'
+    echo "HARDLINK OK: inode $ia"
+  '
   APP_DIR="/opt/mediarium"; CT_DATA="/data"
   pct exec "$CTID" -- bash -lc "mkdir -p $APP_DIR/config && cat > $APP_DIR/docker-compose.yml <<'YAML'
 services:
