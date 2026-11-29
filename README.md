@@ -31,13 +31,23 @@ An unofficial, Community Scripts-inspired installer for running [Mediarium](http
 
 ## Install
 
-Download first, inspect the script, then run it as root on the Proxmox node:
+Run this as root in the Proxmox shell (node → **Shell**):
 
 ```bash
-curl -fL -o mediarium-proxmox-installer.sh https://raw.githubusercontent.com/PoPcornKRISs/mediarium-proxmox-installer/main/mediarium-proxmox-installer.sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/PoPcornKRISs/mediarium-proxmox-installer/main/mediarium-proxmox-installer.sh)"
+```
+
+Use `bash -c "$(curl ...)"` as shown, not `curl ... | bash`: the installer asks questions and needs the keyboard on stdin.
+
+Prefer to read the script before running it? Download, inspect, then run:
+
+```bash
+curl -fsSL -o mediarium-proxmox-installer.sh https://raw.githubusercontent.com/PoPcornKRISs/mediarium-proxmox-installer/main/mediarium-proxmox-installer.sh
 less mediarium-proxmox-installer.sh
 bash mediarium-proxmox-installer.sh
 ```
+
+The menu header shows the installer version. GitHub can serve a cached copy for a few minutes after a change.
 
 Choose **Automatic installation** for the normal migration path. It detects existing NFS mounts with the expected media folders, reuses the existing mount and source, and applies sensible defaults (4 CPU, 4 GB RAM, 24 GB root disk, PUID/PGID `0:0`, Europe/Oslo, image tag `4.1`). It asks you only for a CT ID and the LXC's static IP/CIDR; if multiple suitable NFS mounts exist, it asks which one your *arr/download clients already use.
 
