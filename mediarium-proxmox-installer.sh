@@ -303,13 +303,16 @@ cd $APP_DIR && docker compose config -q && docker compose pull && docker compose
 # mount, edits fstab, renames folders or migrates data.
 MOUNT_CANDIDATES=()
 discover_mounts(){
-  local target source
+  local target source fstype
   MOUNT_CANDIDATES=()
-  while read -r target source; do
+  # Read all mount types, then filter explicitly. This is more portable across
+  # util-linux/findmnt versions than passing a comma-separated -t filter.
+  while read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
+    case $fstype in nfs|nfs4) ;; *) continue ;; esac
     [[ -d "$target/downloads" && -d "$target/movies" && -d "$target/tv-shows" ]] || continue
     MOUNT_CANDIDATES+=("$target|$source")
-  done < <(findmnt -rn -t nfs,nfs4 -o TARGET,SOURCE)
+  done < <(findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
 }
 show_mount_candidates(){
   local item i=1
@@ -328,7 +331,11 @@ configure(){
     printf 'No media or downloads will be moved, renamed or deleted.\n\n'
     discover_mounts
     if (( ${#MOUNT_CANDIDATES[@]} == 0 )); then
-      die "No suitable NFS mount found. Expected downloads/, movies/ and tv-shows/ on an existing NFS mount. Use Advanced installation to inspect settings."
+      printf '\nNFS mount diagnostics:\n'
+      findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null | awk '$3=="nfs" || $3=="nfs4" {printf "  %s <- %s (%s)\\n",$1,$2,$3; found=1} END {if (!found) print "  No NFS/NFS4 mounts detected by findmnt."}'
+      printf '\nExpected these folders at the mount root: downloads/, movies/, tv-shows/\n'
+      printf 'Existing Proxmox mountpoints were not changed.\n'
+      die "Automatic detection found no matching NFS media root. Use Advanced installation or send the diagnostics above."
     fi
     show_mount_candidates
     if (( ${#MOUNT_CANDIDATES[@]} == 1 )); then
