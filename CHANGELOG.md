@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 - 2026-11-29
+
+- Fix automatic discovery for NFS shares configured with `x-systemd.automount`: read NFS targets from `/etc/fstab`, trigger them safely with a timeout, then scan active NFS/NFS4 mounts.
+- Correct the diagnostic output formatting and bump the installer version so downloaded builds can be distinguished.
+
 ## 0.7.0 - 2026-11-29
 
 - Rework the installer menu into a clearer Community Scripts-inspired layout with separate Automatic and Advanced installation paths.
