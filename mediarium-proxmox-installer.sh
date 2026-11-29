@@ -175,8 +175,8 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: 10m
+        max-file: 3
 YAML
 cd $APP_DIR && docker compose config -q && docker compose pull && docker compose up -d"
   save_state
