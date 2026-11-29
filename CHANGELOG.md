@@ -6,7 +6,8 @@
 - Automatic mode scans active NFS/NFS4 mounts and recognizes existing media roots containing `downloads/`, `movies/` and `tv-shows/`.
 - Automatically reuses the only matching mount; asks the user to choose when multiple existing media mounts are found.
 - Keeps existing *arr apps, downloads and media untouched; Mediarium continues to use its own `downloads/mediarium` folder.
-- Automatic mode uses sensible resource and permission defaults and only asks for the CT ID and static LXC IP; Advanced mode retains manual configuration.
+- Automatic mode uses sensible resource and permission defaults, detects the host's default bridge and gateway, and only asks for the CT ID and static LXC IP; Advanced mode retains manual configuration.
+- `completed/` and `intermediate/` are now optional for broader *arr migration compatibility; the required media roots are `downloads/`, `movies/` and `tv-shows/`.
 - Update README with the migration flow and mount-detection behavior.
 
 ## 0.6.0 - 2026-11-29
