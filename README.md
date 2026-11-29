@@ -8,7 +8,7 @@ An unofficial, Community Scripts-inspired installer for running [Mediarium](http
 
 - Creates a Debian 13 unprivileged LXC (nesting and keyctl enabled for Docker).
 - Waits for working network/DNS inside the CT, then installs Docker Engine and the Compose plugin from Docker's official Debian repository.
-- Automatic mode scans existing NFS/NFS4 mounts and identifies media shares containing `downloads/`, `movies/` and `tv-shows/`. If exactly one suitable mount is found, it selects it; if several are found, it asks you to choose the one already used by your *arr/download clients.
+- Automatic mode first triggers NFS mounts configured in `/etc/fstab` (including `x-systemd.automount` entries), then scans active NFS/NFS4 mounts for media shares containing `downloads/`, `movies/` and `tv-shows/`. If exactly one suitable mount is found, it selects it; if several are found, it asks you to choose the one already used by your *arr/download clients.
 - Advanced mode lets you specify the existing mount and the network, storage, resource and permission settings.
 - Reuses the selected NFS export on the Proxmox host and bind-mounts it into the LXC at `/data`; it does not create a second mount or edit `/etc/fstab`.
 - Deploys Mediarium from `ghcr.io/rdborg/mediarium`. The image tag is asked during install and defaults to the `4.1` minor tag (bug-fix releases only). Check the [Mediarium releases](https://github.com/rdborg/Mediarium/releases) for the current version.
