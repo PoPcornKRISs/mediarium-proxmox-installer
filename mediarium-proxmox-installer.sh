@@ -4,7 +4,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.7.0"
+VERSION="0.7.1"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -305,8 +305,22 @@ MOUNT_CANDIDATES=()
 discover_mounts(){
   local target source fstype
   MOUNT_CANDIDATES=()
-  # Read all mount types, then filter explicitly. This is more portable across
-  # util-linux/findmnt versions than passing a comma-separated -t filter.
+
+  # Trigger NFS entries configured with x-systemd.automount before scanning
+  # active mounts. Until accessed, systemd may expose these as autofs rather
+  # than nfs/nfs4, which would otherwise hide a valid media share.
+  while read -r target source fstype; do
+    [[ -n $target && -n $source ]] || continue
+    case $fstype in nfs|nfs4) ;; *) continue ;; esac
+    [[ -d $target ]] || continue
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 10s ls -A "$target" >/dev/null 2>&1 || true
+    else
+      ls -A "$target" >/dev/null 2>&1 || true
+    fi
+  done < <(findmnt --fstab --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
+
+  # Scan active mounts after automounts have had a chance to activate.
   while read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
@@ -332,7 +346,7 @@ configure(){
     discover_mounts
     if (( ${#MOUNT_CANDIDATES[@]} == 0 )); then
       printf '\nNFS mount diagnostics:\n'
-      findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null | awk '$3=="nfs" || $3=="nfs4" {printf "  %s <- %s (%s)\\n",$1,$2,$3; found=1} END {if (!found) print "  No NFS/NFS4 mounts detected by findmnt."}'
+      findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null | awk '$3=="nfs" || $3=="nfs4" {printf "  %s <- %s (%s)\n",$1,$2,$3; found=1} END {if (!found) print "  No NFS/NFS4 mounts detected by findmnt."}'
       printf '\nExpected these folders at the mount root: downloads/, movies/, tv-shows/\n'
       printf 'Existing Proxmox mountpoints were not changed.\n'
       die "Automatic detection found no matching NFS media root. Use Advanced installation or send the diagnostics above."
