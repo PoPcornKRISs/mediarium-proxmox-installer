@@ -161,14 +161,16 @@ wait_for_app(){
 }
 
 configure_advanced(){
-  local bridge rootstore tmpl storage template_storage rootgb cores ram swap host protect=0
+  local bridge gw_default rootstore tmpl storage template_storage rootgb cores ram swap host protect=0
   CTID=$(ask "CT ID" "120")
   if [[ ! $CTID =~ ^[0-9]{3,6}$ ]] || (( CTID < 100 )); then die "Invalid CTID."; fi
   pct status "$CTID" >/dev/null 2>&1 && die "CTID already exists."
-  bridge=$(awk '/^[[:space:]]*iface[[:space:]]+vmbr[0-9]+[[:space:]]+inet/{print $2;exit}' /etc/network/interfaces 2>/dev/null || true)
+  bridge=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' || true)
+  bridge=${bridge:-$(awk '/^[[:space:]]*iface[[:space:]]+vmbr[0-9]+[[:space:]]+inet/{print $2;exit}' /etc/network/interfaces 2>/dev/null || true)}
   bridge=$(ask "Bridge" "${bridge:-vmbr0}"); [[ -d /sys/class/net/$bridge ]] || die "Bridge not found."
   LXC_IP=$(ask "Static IPv4/CIDR" "192.168.1.188/24"); valid_cidr "$LXC_IP" || die "Invalid IP/CIDR."
-  local gw; gw=$(ask "Gateway" "192.168.1.1"); valid_ip "$gw" || die "Invalid gateway."
+  local gw; gw_default=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1);exit}}' || true)
+  gw=$(ask "Gateway" "${gw_default:-192.168.1.1}"); valid_ip "$gw" || die "Invalid gateway."
   NFS_SERVER=$(ask "TrueNAS IP or DNS name" "$NFS_SERVER"); valid_ip "$NFS_SERVER" || [[ $NFS_SERVER =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid NFS server."
   NFS_EXPORT=$(ask "NFS export" "$NFS_EXPORT"); valid_path "$NFS_EXPORT" || die "Invalid NFS export path."
   HOST_MOUNT=$(ask "Host mountpoint" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
@@ -198,7 +200,7 @@ configure_advanced(){
   fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
   [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
   [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
-  for d in downloads movies tv-shows completed intermediate; do
+  for d in downloads movies tv-shows; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
   done
   [[ ! -e "$HOST_MOUNT/downloads/mediarium" ]] || warn "Dedicated Mediarium download directory already exists and will be reused."
@@ -230,12 +232,15 @@ configure_advanced(){
   # Verify write access and hardlinks in the same process so cleanup is reliable.
   pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
     mkdir -p /data/downloads/mediarium
-    for d in /data /data/downloads /data/downloads/mediarium /data/completed /data/intermediate /data/movies /data/tv-shows; do
+    for d in /data /data/downloads /data/downloads/mediarium /data/movies /data/tv-shows; do
       test -d "$d" || { echo "Missing expected directory: $d" >&2; exit 1; }
       probe="$d/.mediarium-write-test"
       : > "$probe"
       rm -f "$probe"
       echo "WRITE OK: $d"
+    done
+    for d in /data/completed /data/intermediate; do
+      if [[ -d "$d" ]]; then probe="$d/.mediarium-write-test"; : > "$probe"; rm -f "$probe"; echo "WRITE OK: $d (optional)"; fi
     done
     a=/data/downloads/mediarium/.mediarium-hardlink-test
     b=/data/movies/.mediarium-hardlink-test
