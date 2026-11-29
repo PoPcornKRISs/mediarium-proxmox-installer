@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.4 - 2026-11-29
+
+- Fix the pre-install mount check failing with "not an NFS mount (found autofs nfs)" on shares mounted with `x-systemd.automount`. The autofs and NFS entries are stacked on the same path; the check now triggers the automount and reads only the NFS/NFS4 entry.
+
 ## 0.7.3 - 2026-11-29
 
 - Fix automatic discovery never finding any NFS mount: the script sets `IFS=$'\n\t'`, so reading the space-separated `findmnt` output put the whole line into one field and every mount was skipped. The mount-scanning loops now split on spaces.

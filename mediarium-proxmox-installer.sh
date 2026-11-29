@@ -4,7 +4,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.7.3"
+VERSION="0.7.4"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -126,7 +126,7 @@ check_ip_free(){
 # while the NFS share is unmounted, or via a bind mount of the parent filesystem.
 protect_mountpoint(){
   local tmp parent rel target
-  parent=$(findmnt -n -o TARGET --target "$(dirname "$HOST_MOUNT")" 2>/dev/null || true)
+  parent=$(findmnt -n -o TARGET --target "$(dirname "$HOST_MOUNT")" 2>/dev/null | tail -n 1 || true)
   if [[ -z $parent ]]; then warn "Cannot find the filesystem holding $HOST_MOUNT; mountpoint protection skipped."; return 0; fi
   rel=${HOST_MOUNT#"$parent"}; rel=${rel#/}
   tmp=$(mktemp -d /run/mediarium-parent.XXXXXX) || { warn "Cannot create a temp directory; mountpoint protection skipped."; return 0; }
@@ -209,9 +209,15 @@ configure_advanced(){
   # Reuse an existing host NFS mount. Never create a duplicate mount or edit fstab.
   mountpoint -q "$HOST_MOUNT" || die "$HOST_MOUNT is not mounted. Mount the TrueNAS export on the Proxmox host first."
   local src fstype
-  src=$(findmnt -n -o SOURCE --target "$HOST_MOUNT")
-  fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
-  [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
+  # With x-systemd.automount an autofs mount sits underneath the NFS mount at
+  # the same path, so findmnt reports two entries. Trigger the automount, then
+  # use only the topmost NFS/NFS4 entry.
+  timeout 10s ls -A "$HOST_MOUNT" >/dev/null 2>&1 || true
+  src=$(findmnt -n -t nfs,nfs4 -o SOURCE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  fstype=$(findmnt -n -t nfs,nfs4 -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  if [[ $fstype != nfs && $fstype != nfs4 ]]; then
+    die "$HOST_MOUNT has no active NFS mount (found: $(findmnt -n -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tr '\n' ' '))."
+  fi
   [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
   for d in "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
