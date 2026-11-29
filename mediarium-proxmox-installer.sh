@@ -2,9 +2,13 @@
 # Unofficial Mediarium installer for Proxmox VE. Review before running.
 set -Eeuo pipefail
 IFS=$'\n\t'
-umask 077
+# Keep the normal Proxmox umask: with 077, pct create makes the CT rootfs
+# directory unreadable for the unprivileged ID map (uid 100000) and the
+# template extraction fails with "Permission denied". The installer's own
+# log, state and backup directories are restricted explicitly in init().
+umask 022
 
-VERSION="0.7.4"
+VERSION="0.7.5"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -59,6 +63,7 @@ require_root(){ [[ $EUID == 0 ]] || die "Run as root on a Proxmox VE host."; com
 
 init(){
   mkdir -p "$LOG_DIR" "$BACKUP_DIR" "$(dirname "$STATE")"
+  chmod 700 "$LOG_DIR" "$BACKUP_DIR" "$(dirname "$STATE")"
   LOG="$LOG_DIR/run-$(date +%Y%m%d-%H%M%S).log"
   touch "$LOG"; chmod 600 "$LOG"
   exec > >(tee -a "$LOG") 2>&1
@@ -95,7 +100,7 @@ load_state(){
   source "$STATE"
   [[ ${CTID:-} =~ ^[0-9]{3,6}$ ]] || die "Invalid state file."
 }
-save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nDL_SUB=%q\nMOVIES_SUB=%q\nTV_SUB=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$DL_SUB" "$MOVIES_SUB" "$TV_SUB" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
+save_state(){ (umask 077; printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nDL_SUB=%q\nMOVIES_SUB=%q\nTV_SUB=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$DL_SUB" "$MOVIES_SUB" "$TV_SUB" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"); chmod 600 "$STATE"; }
 
 # Duplicate-IP check. Only the iputils arping is used, because the other
 # arping implementation has different flags. An arping error is reported as a

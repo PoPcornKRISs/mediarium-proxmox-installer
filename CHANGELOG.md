@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.5 - 2026-11-29
+
+- Fix `pct create` failing with `tar: /var/lib/lxc/<CTID>/rootfs: Cannot open: Permission denied`. The installer ran with `umask 077`, so the CT rootfs directory was not accessible to the unprivileged ID map. The installer now uses the normal `umask 022`; its own log, state and backup directories are set to `700` explicitly and the state file is still written as `600`.
+
 ## 0.7.4 - 2026-11-29
 
 - README: one-line install command (`bash -c "$(curl -fsSL ...)"`), with the download-and-inspect route kept as an alternative.
