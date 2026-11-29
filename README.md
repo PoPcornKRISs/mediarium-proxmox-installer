@@ -2,26 +2,28 @@
 
 An unofficial, Community Scripts-inspired installer for running [Mediarium](https://mediarium.app/) in an unprivileged Debian LXC on Proxmox VE.
 
-**Status: pre-release / controlled testing only.** Static CI checks are provided, but no live Proxmox + TrueNAS installation has been completed. Do not treat a green lint run as proof that the installer is production-ready. Test first with a disposable CT ID and retain current services.
+**Status: pre-release / controlled testing only.** Static checks (Bash syntax, ShellCheck) are provided, but no live Proxmox + TrueNAS installation has been completed. A green lint run is not proof that the installer works. Test first with a disposable CT ID and keep your current services running.
 
 ## What it does
 
-- Creates a Debian 13 unprivileged LXC.
-- Installs Docker Engine and the Compose plugin from Docker's official Debian repository.
+- Creates a Debian 13 unprivileged LXC (nesting and keyctl enabled for Docker).
+- Waits for working network/DNS inside the CT, then installs Docker Engine and the Compose plugin from Docker's official Debian repository.
 - Reuses an already-mounted TrueNAS NFS export on the Proxmox host (default `/mnt/media`) and bind-mounts it into the LXC at `/data`; it does not create a second mount or edit `/etc/fstab`.
-- Deploys Mediarium using the upstream `ghcr.io/rdborg/mediarium:latest` image.
-- Preserves the existing media directory structure (`downloads`, `completed`, `intermediate`, `movies`, `tv-shows`, etc.) without creating replacement library folders.
+- Deploys Mediarium from `ghcr.io/rdborg/mediarium`. The image tag is asked during install and defaults to the `4.1` minor tag (bug-fix releases only). Check the [Mediarium releases](https://github.com/rdborg/Mediarium/releases) for the current version.
+- Preserves the existing media directory structure (`downloads`, `completed`, `intermediate`, `movies`, `tv-shows`, etc.).
 - Creates a dedicated `/data/downloads/mediarium` folder so the existing qBittorrent/NZBGet download folders are not shared during migration.
 - Tests write access in existing media directories and verifies hardlinks between `/data/downloads/mediarium` and `/data/movies` before deployment.
 - Detects an active Proxmox storage that supports `vztmpl` instead of assuming the template storage is named `local`.
-- Attempts duplicate-IP detection and removes only the newly created LXC if installation fails after CT creation.
-- Provides a menu for status, update, backup, rollback, logs, diagnostics and uninstall.
+- Checks that the chosen IP is not used by the Proxmox host and, if the iputils `arping` is installed, not by another LAN device.
+- After install and after update, waits for Mediarium to answer on port 8264 and prints the container log if it does not.
+- Removes only the newly created LXC if installation fails after CT creation.
+- Provides a menu for status, update, backup, rollback, logs, diagnostics and uninstall. A declined prompt or a failed check returns to the menu.
 
 ## Requirements
 
 - Proxmox VE host with root shell access and an active bridge (normally `vmbr0`).
 - Internet access from the Proxmox host and the LXC.
-- Active TrueNAS NFS service and an export reachable from the Proxmox host.
+- Active TrueNAS NFS service and an export reachable from the Proxmox host, already mounted on the host.
 - NFS ACL/permissions allowing the mapped unprivileged-container UID/GID to read and write.
 - An available CT ID, IP address and Proxmox storage for a root disk.
 
@@ -35,13 +37,21 @@ less mediarium-proxmox-installer.sh
 bash mediarium-proxmox-installer.sh
 ```
 
-The menu asks for the CT ID, network, NFS export, UID/GID, timezone and LXC resources. Mediarium gets its own download subfolder at `/data/downloads/mediarium`; this avoids sharing the active download-client folder while you migrate. For the tested TrueNAS setup, defaults are `192.168.1.186:/mnt/Vault/Media` mounted at `/mnt/media`. The installer refuses to proceed unless that exact NFS source is already mounted. It does not add an NFS entry to `/etc/fstab`.
+The menu asks for the CT ID, network, NFS export, UID/GID, timezone, image tag and LXC resources. For the tested TrueNAS setup, defaults are `192.168.1.186:/mnt/Vault/Media` mounted at `/mnt/media`. The installer refuses to proceed unless that exact NFS source is already mounted. It does not add an NFS entry to `/etc/fstab`.
+
+When the install finishes, open `http://<LXC-IP>:8264`. If the setup wizard asks for a one-time setup code, the installer prints the command to find it (`docker logs mediarium | grep setup_code` inside the CT).
 
 ## Important NFS / unprivileged LXC note
 
 This deployment reuses the existing unprivileged-LXC/NFS access pattern verified on the target host. Container root appears as `65534:65534` on the NFS mount and the existing qBittorrent container successfully writes to the media directories. The installer's default PUID/PGID is therefore `0:0` to preserve that tested behavior; the LXC itself remains unprivileged. Do not change PUID/PGID or TrueNAS ACLs without repeating the write and hardlink tests. The script does not modify TrueNAS ACLs.
 
 All media folders are under one `/data` mount so hardlinks can work when the NFS server/export supports them. The installer tests this but cannot guarantee every download client/import workflow.
+
+## Reboots and NFS start order
+
+The CT is set to start on boot. If it starts before the NFS share is mounted on the Proxmox host, the bind mount shows the empty local directory underneath `/mnt/media`, and anything written to `/data` would end up on the Proxmox local disk instead of TrueNAS.
+
+During install you are asked (default: no) whether to make that empty local directory immutable (`chattr +i`). While NFS is mounted nothing changes; if NFS is missing, writes fail instead of filling the local disk. The installer refuses to do this if the local directory is not empty. To undo it, unmount the NFS share, run `chattr -i /mnt/media`, and mount the share again. Also make sure the host mounts the share early at boot (`_netdev`, and `x-systemd.automount` or a mount unit ordered before guests start); the installer does not touch `/etc/fstab`.
 
 ## Networking / VPN
 
@@ -62,20 +72,26 @@ Torrent peer port: TCP/UDP 58264. The upstream documentation notes that it is op
 | TV | `/data/tv-shows` |
 | Torrent peers | TCP/UDP 58264 |
 
-## Backups and rollback
+## Updating, backups and rollback
 
-The menu's backup covers Mediarium's config directory and Compose file. It does **not** back up media files or downloads. Keep independent TrueNAS snapshots/backups. Rollback restores the saved config and Compose file; it does not roll back media data.
+**Update** backs up the config, then pulls the image for the tag in the Compose file and restarts. With the default `4.1` tag you only receive bug-fix releases of that series. To move to a new series, edit the `image:` line in `/opt/mediarium/docker-compose.yml` inside the CT and run Update. Use an exact tag (for example `4.1.0`) if you want a rollback to bring back exactly that version.
 
-Uninstall removes the LXC and its local config. The NFS export and media data are intentionally left untouched. The existing Proxmox NFS mount is not created, modified or removed by this installer.
+**Backup** stops Mediarium briefly and archives the config directory and the Compose file. It leaves out `config/backups`, where Mediarium keeps its own nightly backups. It does **not** back up media files or downloads, and the archive stays on the Proxmox host, so copy it elsewhere too. Keep independent TrueNAS snapshots/backups.
+
+**Rollback** moves the current config to `/opt/mediarium/config.pre-rollback` inside the CT, restores the selected archive, and puts the previous config back if the restore fails. It restores the config and the Compose file (including the image tag stored in it); it does not roll back media data.
+
+**Uninstall** removes the LXC and its local config. The NFS export and media data are intentionally left untouched. The existing Proxmox NFS mount is not created, modified or removed by this installer.
 
 ## Known limitations
 
 - No live Proxmox/TrueNAS integration test has been completed; a human must validate the first run, Docker's runtime UID behavior and Mediarium's setup wizard.
+- Docker inside an unprivileged LXC depends on the Proxmox, AppArmor and Docker/runc versions in use. If Mediarium does not start, run Diagnostics and check the container log.
 - The installer expects the existing `/mnt/media` NFS mount and the current directory names; it will stop if the mount source differs.
 - NFS behavior depends on the server/export configuration. Hardlink support is tested during installation.
+- The default image tag is a snapshot in time; check the upstream releases for the current version.
 - The installer does not configure UniFi VPN routing or Jellyfin.
-- The script currently uses the Debian 13 template when available; template availability depends on Proxmox repositories.
-- Updating the `:latest` image follows upstream Mediarium releases. Consider pinning a version tag for stricter change control.
+- The script uses the Debian 13 template; template availability depends on Proxmox repositories.
+- Defaults (IP addresses, export path, folder names) are specific to the author's setup.
 
 ## Upstream project
 

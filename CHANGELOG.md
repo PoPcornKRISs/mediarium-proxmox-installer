@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 - 2026-11-29
+
+Fixes from an independent review of 0.5.0. Still pre-release: no live Proxmox + TrueNAS run has been completed.
+
+- Remove `setpriv` from the apt install line. It is part of util-linux and, as far as can be told, not a separate package on Debian 13, so apt would have stopped the first install step. The script never used it.
+- Wait for working DNS inside the new CT (up to 60 s) instead of a fixed `sleep 3`.
+- Default image is now pinned to the `4.1` minor tag (bug-fix releases only) instead of `latest`; the tag is asked for during install. Use an exact tag such as `4.1.0` for exact rollbacks.
+- After install and after update, wait for Mediarium to answer on `/api/version`. A slow start only warns; the CT is kept.
+- Duplicate-IP check: only the iputils `arping` is used, exit code 1 means "in use", any other arping error skips the check with a warning instead of blocking the install.
+- Optional (asked during install, default no): make the empty local directory under the NFS mountpoint immutable, so nothing can be written to the Proxmox disk if the CT starts before NFS is mounted.
+- Menu actions run in their own subshell: declining a prompt or a failed check returns to the menu instead of ending the script, and a failed install still removes only the newly created CT. Ctrl+C stops the running action, not the menu.
+- Backup leaves out `config/backups` (Mediarium's own nightly zips) so archives no longer contain each other.
+- Rollback moves the current config to `config.pre-rollback` before restoring, restores it if the extract fails, and keeps Mediarium's own nightly backups.
+- `DEBIAN_FRONTEND=noninteractive` for apt; Docker log options are quoted in the generated Compose file.
+- The installer prints how to find the one-time setup code for the setup wizard.
+
 ## 0.5.0 - 2026-11-29
 
 - Use a dedicated `downloads/mediarium` folder to avoid conflicts with existing qBittorrent/NZBGet downloads during migration.
@@ -7,7 +23,6 @@
 - Add duplicate-IP checks (local interface plus optional LAN ARP probe).
 - Add best-effort cleanup of a newly created LXC if provisioning fails; existing NFS mounts and media are never removed.
 - Add Docker JSON log rotation and clarify that the installer remains pre-release pending live testing.
-
 
 ## 0.4.0 - 2026-11-29
 
@@ -17,7 +32,6 @@
 - Preserve the existing `downloads`, `completed`, `intermediate`, `movies` and `tv-shows` layout.
 - Default Mediarium PUID/PGID to `0:0`, matching the tested unprivileged-LXC NFS identity behavior.
 - Run write tests across existing media directories and verify hardlinks between downloads and movies with reliable cleanup.
-
 
 ## 0.3.0 - 2026-11-29
 
