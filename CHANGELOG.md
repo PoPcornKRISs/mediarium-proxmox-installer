@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0 - 2026-11-29
+
+- Automatic mode asks no questions besides the final confirmation: it uses the first free CT ID from Proxmox (`pvesh get /cluster/nextid`) and DHCP.
+- Advanced mode suggests the first free CT ID and `dhcp`; type an IP/CIDR to use a static address (the gateway is then asked as before).
+- With DHCP, the installer reads the address the CT got and shows it with the MAC address, and reminds you to make a DHCP reservation (needed for a UniFi VPN policy route on the CT's IP). The duplicate-IP check only runs for static addresses.
+
 ## 0.7.7 - 2026-11-29
 
 - Enable root autologin on the CT's Proxmox console (`container-getty@1` override), as Community Scripts do. The CT has no root password and no SSH server; use the console or `pct enter <CTID>` from the host.

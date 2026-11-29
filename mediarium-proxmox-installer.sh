@@ -8,7 +8,7 @@ IFS=$'\n\t'
 # log, state and backup directories are restricted explicitly in init().
 umask 022
 
-VERSION="0.7.7"
+VERSION="0.8.0"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -39,18 +39,8 @@ die(){ printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 confirm(){ local a; read -r -p "$1 [y/N]: " a; [[ "${a,,}" == y || "${a,,}" == yes ]]; }
 ask(){
   local a
-  if [[ ${AUTO_MODE:-0} == 1 ]]; then
-    case $1 in
-      "CT ID"|"Static IPv4/CIDR")
-        read -r -p "$1 [$2]: " a
-        printf '%s' "${a:-$2}"
-        ;;
-      *)
-        printf '%s' "$2"
-        ;;
-    esac
-    return 0
-  fi
+  # Automatic mode asks nothing: every answer is the default.
+  if [[ ${AUTO_MODE:-0} == 1 ]]; then printf '%s' "$2"; return 0; fi
   read -r -p "$1 [$2]: " a
   printf '%s' "${a:-$2}"
 }
@@ -162,6 +152,13 @@ wait_for_ct_network(){
   return 1
 }
 
+# The CT's current IPv4 address: the static one, or the one DHCP gave it.
+ct_addr(){
+  local a
+  if [[ ${LXC_IP:-dhcp} != dhcp ]]; then printf '%s' "${LXC_IP%/*}"; return 0; fi
+  a=$(pct exec "$CTID" -- ip -4 -o addr show dev eth0 2>/dev/null | awk '{split($4,x,"/"); print x[1]; exit}' || true)
+  printf '%s' "${a:-<CT-IP>}"
+}
 wait_for_app(){
   local i
   for i in {1..30}; do
@@ -173,15 +170,25 @@ wait_for_app(){
 
 configure_advanced(){
   local bridge gw_default rootstore tmpl storage template_storage rootgb cores ram swap host protect=0
-  CTID=$(ask "CT ID" "120")
+  local next_id
+  # First free guest ID from Proxmox itself (same as the web UI suggests).
+  next_id=$(pvesh get /cluster/nextid 2>/dev/null || true); next_id=${next_id//[!0-9]/}
+  CTID=$(ask "CT ID" "${next_id:-120}")
   if [[ ! $CTID =~ ^[0-9]{3,6}$ ]] || (( CTID < 100 )); then die "Invalid CTID."; fi
   pct status "$CTID" >/dev/null 2>&1 && die "CTID already exists."
   bridge=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' || true)
   bridge=${bridge:-$(awk '/^[[:space:]]*iface[[:space:]]+vmbr[0-9]+[[:space:]]+inet/{print $2;exit}' /etc/network/interfaces 2>/dev/null || true)}
   bridge=$(ask "Bridge" "${bridge:-vmbr0}"); [[ -d /sys/class/net/$bridge ]] || die "Bridge not found."
-  LXC_IP=$(ask "Static IPv4/CIDR" "192.168.1.188/24"); valid_cidr "$LXC_IP" || die "Invalid IP/CIDR."
-  local gw; gw_default=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1);exit}}' || true)
-  gw=$(ask "Gateway" "${gw_default:-192.168.1.1}"); valid_ip "$gw" || die "Invalid gateway."
+  LXC_IP=$(ask "IPv4: dhcp or static IP/CIDR (e.g. 192.168.1.188/24)" "dhcp"); LXC_IP=${LXC_IP,,}
+  [[ $LXC_IP == dhcp ]] || valid_cidr "$LXC_IP" || die "Invalid IP/CIDR (use dhcp or e.g. 192.168.1.188/24)."
+  local gw="" net0
+  if [[ $LXC_IP == dhcp ]]; then
+    net0="name=eth0,bridge=$bridge,ip=dhcp,type=veth"
+  else
+    gw_default=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1);exit}}' || true)
+    gw=$(ask "Gateway" "${gw_default:-192.168.1.1}"); valid_ip "$gw" || die "Invalid gateway."
+    net0="name=eth0,bridge=$bridge,ip=$LXC_IP,gw=$gw,type=veth"
+  fi
   NFS_SERVER=$(ask "TrueNAS IP or DNS name" "$NFS_SERVER"); valid_ip "$NFS_SERVER" || [[ $NFS_SERVER =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid NFS server."
   NFS_EXPORT=$(ask "NFS export" "$NFS_EXPORT"); valid_path "$NFS_EXPORT" || die "Invalid NFS export path."
   HOST_MOUNT=$(ask "Host mountpoint" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
@@ -229,7 +236,7 @@ configure_advanced(){
   done
   printf 'Media folders: downloads=%s  movies=%s  tv=%s\n' "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"
   [[ ! -e "$HOST_MOUNT/$DL_SUB/mediarium" ]] || warn "Dedicated Mediarium download directory already exists and will be reused."
-  check_ip_free "$bridge"
+  [[ $LXC_IP == dhcp ]] || check_ip_free "$bridge"
 
   warn "The CT is set to start on boot. If it starts before the NFS share is mounted on the host, /data would show an empty local directory."
   if confirm "Make the empty local directory under $HOST_MOUNT immutable so writes fail while NFS is unmounted?"; then protect=1; fi
@@ -247,7 +254,7 @@ configure_advanced(){
   fi
   if (( protect == 1 )); then protect_mountpoint; fi
   INSTALL_IN_PROGRESS=1
-  pct create "$CTID" "$tmpl" --hostname "$host" --unprivileged 1 --cores "$cores" --memory "$ram" --swap "$swap" --rootfs "$storage:$rootgb" --net0 "name=eth0,bridge=$bridge,ip=$LXC_IP,gw=$gw,type=veth" --features nesting=1,keyctl=1 --onboot 1 --ostype debian --timezone host
+  pct create "$CTID" "$tmpl" --hostname "$host" --unprivileged 1 --cores "$cores" --memory "$ram" --swap "$swap" --rootfs "$storage:$rootgb" --net0 "$net0" --features nesting=1,keyctl=1 --onboot 1 --ostype debian --timezone host
   CREATED_CT=1
   pct set "$CTID" -mp0 "$HOST_MOUNT,mp=$CT_DATA,backup=0"
   pct start "$CTID"
@@ -326,13 +333,17 @@ cd $APP_DIR && docker compose config -q && docker compose pull"
   INSTALL_IN_PROGRESS=0
   CREATED_CT=0
   # From here on the CT is kept even if the app is slow to answer.
+  local addr; addr=$(ct_addr)
   if wait_for_app; then
-    ok "Mediarium answers on http://${LXC_IP%/*}:8264"
+    ok "Mediarium answers on http://$addr:8264"
   else
     warn "Mediarium did not answer within 60 s. The CT was kept; container state and recent log follow."
     pct exec "$CTID" -- bash -lc "cd $APP_DIR && docker compose ps && docker compose logs --tail=40" || true
   fi
-  ok "Mediarium installed (image $IMAGE). Open http://${LXC_IP%/*}:8264"
+  ok "Mediarium installed (image $IMAGE). Open http://$addr:8264"
+  if [[ $LXC_IP == dhcp ]]; then
+    warn "The CT got its address from DHCP ($addr, MAC $(pct config "$CTID" | sed -n 's/.*hwaddr=\([0-9A-Fa-f:]*\).*/\1/p')). Make a fixed IP / DHCP reservation for it in UniFi, otherwise the address (and a VPN policy route that uses it) can change."
+  fi
   info "If the setup wizard asks for a setup code, run on this host: pct exec $CTID -- bash -lc 'docker logs mediarium 2>&1 | grep setup_code'"
   info "To change the image tag later, edit the image line in $APP_DIR/docker-compose.yml inside CT $CTID."
   warn "Existing $HOST_MOUNT NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
@@ -512,7 +523,7 @@ rollback(){
   ok "Config restored from $sel. The previous config is kept in $APP_DIR/config.pre-rollback inside CT $CTID."
 }
 logs(){ load_state; pct exec "$CTID" -- bash -lc "cd $APP_DIR && docker compose logs --tail=200 -f"; }
-diagnostics(){ load_state; pct config "$CTID"; findmnt "$HOST_MOUNT" || true; pct exec "$CTID" -- bash -lc 'docker ps -a; docker compose version'; curl -sS -o /dev/null -w 'HTTP %{http_code}\n' --max-time 5 "http://${LXC_IP%/*}:8264" || true; }
+diagnostics(){ load_state; pct config "$CTID"; findmnt "$HOST_MOUNT" || true; pct exec "$CTID" -- bash -lc 'docker ps -a; docker compose version'; curl -sS -o /dev/null -w 'HTTP %{http_code}\n' --max-time 5 "http://$(ct_addr):8264" || true; }
 uninstall(){
   load_state
   warn "Removes LXC and its local config. NFS media/download data is not deleted."

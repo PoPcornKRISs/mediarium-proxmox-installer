@@ -49,9 +49,9 @@ bash mediarium-proxmox-installer.sh
 
 The menu header shows the installer version. GitHub can serve a cached copy for a few minutes after a change.
 
-Choose **Automatic installation** for the normal migration path. It detects existing NFS mounts with the expected media folders, reuses the existing mount and source, and applies sensible defaults (4 CPU, 4 GB RAM, 24 GB root disk, PUID/PGID `0:0`, Europe/Oslo, image tag `4.1`). It asks you only for a CT ID and the LXC's static IP/CIDR; if multiple suitable NFS mounts exist, it asks which one your *arr/download clients already use.
+Choose **Automatic installation** for the normal migration path. It detects existing NFS mounts with the expected media folders, reuses the existing mount and source, and applies sensible defaults (4 CPU, 4 GB RAM, 24 GB root disk, PUID/PGID `0:0`, Europe/Oslo, image tag `4.1`). It uses the first free CT ID (as suggested by Proxmox) and DHCP, and asks no questions except a final confirmation; if multiple suitable NFS mounts exist, it asks which one your *arr/download clients already use. The installer prints the address and MAC the CT got: give it a fixed IP / DHCP reservation in your router (required if a UniFi VPN policy route targets the CT's IP).
 
-Choose **Advanced installation** to manually set the network, mountpoint, UID/GID, timezone, image tag and LXC resources. Both modes require an already-mounted NFS share and refuse to create a new mount or modify `/etc/fstab`.
+Choose **Advanced installation** to manually set the CT ID, a static IP instead of DHCP, the network, mountpoint, UID/GID, timezone, image tag and LXC resources. Both modes require an already-mounted NFS share and refuse to create a new mount or modify `/etc/fstab`.
 
 The CT console in the Proxmox web UI logs in as root automatically; the CT has no root password and no SSH server. From the host shell you can also use `pct enter <CTID>`.
 
