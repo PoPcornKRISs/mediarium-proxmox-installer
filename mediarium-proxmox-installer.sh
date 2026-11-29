@@ -4,17 +4,17 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 CTID="120"
 NFS_SERVER="192.168.1.186"
-NFS_EXPORT="/mnt/Vault/media"
-HOST_MOUNT="/mnt/mediarium-nfs"
+NFS_EXPORT="/mnt/Vault/Media"
+HOST_MOUNT="/mnt/media"
 CT_DATA="/data"
 APP_DIR="/opt/mediarium"
 IMAGE="ghcr.io/rdborg/mediarium:latest"
 TZ="Europe/Oslo"
-PUID="1000"
-PGID="1000"
+PUID="0"
+PGID="0"
 LOG_DIR="/var/log/mediarium-installer"
 BACKUP_DIR="/var/lib/mediarium-installer/backups"
 STATE="/var/lib/mediarium-installer/state.env"
@@ -59,7 +59,7 @@ configure(){
   NFS_SERVER=$(ask "TrueNAS IP or DNS name" "$NFS_SERVER"); valid_ip "$NFS_SERVER" || [[ $NFS_SERVER =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid NFS server."
   NFS_EXPORT=$(ask "NFS export" "$NFS_EXPORT"); valid_path "$NFS_EXPORT" || die "Invalid NFS export path."
   HOST_MOUNT=$(ask "Host mountpoint" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
-  PUID=$(ask "Mediarium PUID" "1000"); PGID=$(ask "Mediarium PGID" "1000")
+  PUID=$(ask "Mediarium PUID" "0"); PGID=$(ask "Mediarium PGID" "0")
   [[ $PUID =~ ^[0-9]+$ && $PGID =~ ^[0-9]+$ ]] && ((PUID<=65535 && PGID<=65535)) || die "Invalid UID/GID."
   TZ=$(ask "Timezone" "$TZ"); [[ $TZ =~ ^[A-Za-z0-9_+/-]+$ && $TZ != *..* ]] || die "Invalid timezone."
   rootstore=$(pvesm status --content rootdir | awk 'NR>1 && $3=="active"{print $1;exit}')
@@ -71,25 +71,19 @@ configure(){
   [[ $cores =~ ^[0-9]+$ && $ram =~ ^[0-9]+$ && $swap =~ ^[0-9]+$ ]] && ((cores>0 && cores<=128 && ram>=1024 && ram<=1048576 && swap<=1048576)) || die "Invalid resource values."
   host=$(ask "Container hostname" "mediarium"); [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "Invalid hostname."
   printf '\nCT %s | %s | %s | NFS %s:%s | UID:GID %s:%s\n' "$CTID" "$LXC_IP" "$bridge" "$NFS_SERVER" "$NFS_EXPORT" "$PUID" "$PGID"
-  warn "Unprivileged LXC UID 1000 normally maps to host UID 101000. Configure TrueNAS ACL accordingly."
+  warn "Default PUID/PGID 0 matches the root identity tested against your existing NFS mount. The LXC remains unprivileged; changing PUID/PGID requires a separate write test."
   confirm "Continue?" || return 1
 
-  if ! command -v mount.nfs >/dev/null; then apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y nfs-common; fi
-  mkdir -p "$HOST_MOUNT"
-  if ! mountpoint -q "$HOST_MOUNT"; then
-    mount -t nfs -o vers=4.2,hard,timeo=600,retrans=2 "$NFS_SERVER:$NFS_EXPORT" "$HOST_MOUNT" ||
-    mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2 "$NFS_SERVER:$NFS_EXPORT" "$HOST_MOUNT" || die "NFS mount failed."
-  else
-    local src; src=$(findmnt -n -o SOURCE --target "$HOST_MOUNT")
-    [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Mountpoint is occupied by unexpected source: $src"
-  fi
-  if ! grep -Fq "$NFS_SERVER:$NFS_EXPORT $HOST_MOUNT nfs" /etc/fstab; then
-    cp -a /etc/fstab "$BACKUP_DIR/fstab-$(date +%s).bak"
-    printf '%s %s nfs vers=4.1,hard,timeo=600,retrans=2,_netdev,nofail 0 0\n' "$NFS_SERVER:$NFS_EXPORT" "$HOST_MOUNT" >> /etc/fstab
-  fi
-  mkdir -p "/etc/systemd/system/pve-container@$CTID.service.d"
-  printf '[Unit]\nRequiresMountsFor=%s\n' "$HOST_MOUNT" > "/etc/systemd/system/pve-container@$CTID.service.d/mediarium-nfs.conf"
-  systemctl daemon-reload
+  # Reuse an existing host NFS mount. Never create a duplicate mount or edit fstab.
+  mountpoint -q "$HOST_MOUNT" || die "$HOST_MOUNT is not mounted. Mount the TrueNAS export on the Proxmox host first."
+  local src fstype
+  src=$(findmnt -n -o SOURCE --target "$HOST_MOUNT")
+  fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
+  [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
+  [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
+  for d in downloads movies tv-shows; do
+    [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
+  done
 
   tmpl=$(pveam list local 2>/dev/null | awk '/debian-13-standard_.*_amd64.tar.zst/{print $1;exit}')
   if [[ -z $tmpl ]]; then
@@ -105,9 +99,25 @@ configure(){
   sleep 3
   pct exec "$CTID" -- bash -lc 'apt-get update && apt-get install -y ca-certificates curl setpriv'
   pct exec "$CTID" -- bash -lc 'install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
-  pct exec "$CTID" -- bash -lc "setpriv --reuid=$PUID --regid=$PGID --clear-groups mkdir -p /data/downloads /data/movies /data/tv" || warn "Could not create NFS directories; check TrueNAS ACLs."
-  pct exec "$CTID" -- bash -lc "setpriv --reuid=$PUID --regid=$PGID --clear-groups sh -c 'touch /data/.write-test && rm /data/.write-test'" || warn "NFS write test failed."
-  pct exec "$CTID" -- bash -lc "setpriv --reuid=$PUID --regid=$PGID --clear-groups sh -c 'touch /data/downloads/.link-test && ln /data/downloads/.link-test /data/movies/.link-test && rm /data/downloads/.link-test /data/movies/.link-test'" || warn "Hardlink test failed."
+  # Verify the bind mount and the exact paths before deploying the application.
+  pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
+    for d in /data /data/downloads /data/movies /data/tv-shows; do
+      test -d "$d" || { echo "Missing expected directory: $d" >&2; exit 1; }
+    done
+    a=/data/downloads/.mediarium-hardlink-test
+    b=/data/movies/.mediarium-hardlink-test
+    cleanup(){ rm -f "$a" "$b"; }
+    trap cleanup EXIT
+    printf "mediarium-test\\n" > "$a'
+  pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
+    a=/data/downloads/.mediarium-hardlink-test
+    b=/data/movies/.mediarium-hardlink-test
+    ln "$a" "$b"
+    ia=$(stat -c %i "$a"); ib=$(stat -c %i "$b")
+    [[ "$ia" == "$ib" ]] || { echo "Hardlink inode mismatch" >&2; exit 1; }
+    printf "Hardlink test passed: inode %s\\n" "$ia"
+    rm -f "$a" "$b"
+    trap - EXIT'
   APP_DIR="/opt/mediarium"; CT_DATA="/data"
   pct exec "$CTID" -- bash -lc "mkdir -p $APP_DIR/config && cat > $APP_DIR/docker-compose.yml <<'YAML'
 services:
@@ -127,7 +137,7 @@ services:
       TZ: \"$TZ\"
       DOWNLOADS_DIR: /data/downloads
       MOVIES_DIR: /data/movies
-      TV_DIR: /data/tv
+      TV_DIR: /data/tv-shows
     volumes:
       - ./config:/config
       - /data:/data
@@ -135,6 +145,7 @@ YAML
 cd $APP_DIR && docker compose config -q && docker compose pull && docker compose up -d"
   save_state
   ok "Mediarium installed. Open http://${LXC_IP%/*}:8264"
+  warn "Existing /mnt/media NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
   warn "Configure UniFi VPN policy routing separately. Keep LAN access to TrueNAS outside the VPN."
 }
 
