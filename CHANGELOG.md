@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.3 - 2026-11-29
+
+- Fix automatic discovery never finding any NFS mount: the script sets `IFS=$'\n\t'`, so reading the space-separated `findmnt` output put the whole line into one field and every mount was skipped. The mount-scanning loops now split on spaces.
+
 ## 0.7.2 - 2026-11-29
 
 - Automatic discovery now matches media folders case-insensitively and accepts common names: `Downloads`/`download`/`torrents`, `Movies`/`films`, `TV Shows`/`tv`/`series`. Folder names may contain spaces.

@@ -4,7 +4,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.7.2"
+VERSION="0.7.3"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -346,7 +346,7 @@ discover_mounts(){
   # Trigger NFS entries configured with x-systemd.automount before scanning
   # active mounts. Until accessed, systemd may expose these as autofs rather
   # than nfs/nfs4, which would otherwise hide a valid media share.
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     [[ -d $target ]] || continue
@@ -358,7 +358,7 @@ discover_mounts(){
   done < <(findmnt --fstab --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
 
   # Scan active mounts after automounts have had a chance to activate.
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     detect_media_dirs "$target" || continue
@@ -368,7 +368,7 @@ discover_mounts(){
 nfs_diagnostics(){
   local target source fstype listing rc found=0
   printf '\nNFS mount diagnostics:\n'
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     found=1
     printf '  %s <- %s (%s)\n' "$target" "$source" "$fstype"
