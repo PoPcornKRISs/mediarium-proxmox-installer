@@ -8,7 +8,7 @@ IFS=$'\n\t'
 # log, state and backup directories are restricted explicitly in init().
 umask 022
 
-VERSION="0.7.5"
+VERSION="0.7.6"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -306,7 +306,19 @@ services:
         max-size: \"10m\"
         max-file: \"3\"
 YAML
-cd $APP_DIR && docker compose config -q && docker compose pull && docker compose up -d"
+cd $APP_DIR && docker compose config -q && docker compose pull"
+  local up_out
+  if ! up_out=$(pct exec "$CTID" -- bash -lc "cd $APP_DIR && docker compose up -d" 2>&1); then
+    printf '%s\n' "$up_out"
+    if [[ $up_out == *ip_unprivileged_port_start* ]]; then
+      warn "Known incompatibility between newer Docker/containerd (runc security fix CVE-2025-52881) and the LXC/AppArmor packages on this Proxmox host."
+      warn "Fix on the Proxmox host: apt update && apt full-upgrade (brings a newer lxc-pve), reboot if a new kernel was installed, then run this installer again."
+      warn "Host versions: $(pveversion 2>/dev/null) | $(dpkg-query -W -f='lxc-pve ${Version}' lxc-pve 2>/dev/null)"
+      die "Docker cannot start containers inside the unprivileged LXC on this host yet."
+    fi
+    die "docker compose up failed inside CT $CTID."
+  fi
+  printf '%s\n' "$up_out"
   save_state
   INSTALL_IN_PROGRESS=0
   CREATED_CT=0

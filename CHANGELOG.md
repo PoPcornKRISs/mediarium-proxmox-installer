@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.6 - 2026-11-29
+
+- Recognize the Docker start failure `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` (newer runc/containerd with the CVE-2025-52881 fix on a Proxmox host with older LXC/AppArmor packages) and tell the user to update the Proxmox host instead of only printing the raw Docker error. Host `pveversion` and `lxc-pve` versions are printed for diagnostics.
+
 ## 0.7.5 - 2026-11-29
 
 - Fix `pct create` failing with `tar: /var/lib/lxc/<CTID>/rootfs: Cannot open: Permission denied`. The installer ran with `umask 077`, so the CT rootfs directory was not accessible to the unprivileged ID map. The installer now uses the normal `umask 022`; its own log, state and backup directories are set to `700` explicitly and the state file is still written as `600`.
