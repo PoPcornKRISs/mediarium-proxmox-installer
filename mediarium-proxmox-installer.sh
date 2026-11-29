@@ -2,9 +2,13 @@
 # Unofficial Mediarium installer for Proxmox VE. Review before running.
 set -Eeuo pipefail
 IFS=$'\n\t'
-umask 077
+# Keep the normal Proxmox umask: with 077, pct create makes the CT rootfs
+# directory unreadable for the unprivileged ID map (uid 100000) and the
+# template extraction fails with "Permission denied". The installer's own
+# log, state and backup directories are restricted explicitly in init().
+umask 022
 
-VERSION="0.7.2"
+VERSION="0.7.7"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -59,6 +63,7 @@ require_root(){ [[ $EUID == 0 ]] || die "Run as root on a Proxmox VE host."; com
 
 init(){
   mkdir -p "$LOG_DIR" "$BACKUP_DIR" "$(dirname "$STATE")"
+  chmod 700 "$LOG_DIR" "$BACKUP_DIR" "$(dirname "$STATE")"
   LOG="$LOG_DIR/run-$(date +%Y%m%d-%H%M%S).log"
   touch "$LOG"; chmod 600 "$LOG"
   exec > >(tee -a "$LOG") 2>&1
@@ -95,7 +100,7 @@ load_state(){
   source "$STATE"
   [[ ${CTID:-} =~ ^[0-9]{3,6}$ ]] || die "Invalid state file."
 }
-save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nDL_SUB=%q\nMOVIES_SUB=%q\nTV_SUB=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$DL_SUB" "$MOVIES_SUB" "$TV_SUB" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
+save_state(){ (umask 077; printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nDL_SUB=%q\nMOVIES_SUB=%q\nTV_SUB=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$DL_SUB" "$MOVIES_SUB" "$TV_SUB" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"); chmod 600 "$STATE"; }
 
 # Duplicate-IP check. Only the iputils arping is used, because the other
 # arping implementation has different flags. An arping error is reported as a
@@ -126,7 +131,7 @@ check_ip_free(){
 # while the NFS share is unmounted, or via a bind mount of the parent filesystem.
 protect_mountpoint(){
   local tmp parent rel target
-  parent=$(findmnt -n -o TARGET --target "$(dirname "$HOST_MOUNT")" 2>/dev/null || true)
+  parent=$(findmnt -n -o TARGET --target "$(dirname "$HOST_MOUNT")" 2>/dev/null | tail -n 1 || true)
   if [[ -z $parent ]]; then warn "Cannot find the filesystem holding $HOST_MOUNT; mountpoint protection skipped."; return 0; fi
   rel=${HOST_MOUNT#"$parent"}; rel=${rel#/}
   tmp=$(mktemp -d /run/mediarium-parent.XXXXXX) || { warn "Cannot create a temp directory; mountpoint protection skipped."; return 0; }
@@ -209,9 +214,15 @@ configure_advanced(){
   # Reuse an existing host NFS mount. Never create a duplicate mount or edit fstab.
   mountpoint -q "$HOST_MOUNT" || die "$HOST_MOUNT is not mounted. Mount the TrueNAS export on the Proxmox host first."
   local src fstype
-  src=$(findmnt -n -o SOURCE --target "$HOST_MOUNT")
-  fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
-  [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
+  # With x-systemd.automount an autofs mount sits underneath the NFS mount at
+  # the same path, so findmnt reports two entries. Trigger the automount, then
+  # use only the topmost NFS/NFS4 entry.
+  timeout 10s ls -A "$HOST_MOUNT" >/dev/null 2>&1 || true
+  src=$(findmnt -n -t nfs,nfs4 -o SOURCE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  fstype=$(findmnt -n -t nfs,nfs4 -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  if [[ $fstype != nfs && $fstype != nfs4 ]]; then
+    die "$HOST_MOUNT has no active NFS mount (found: $(findmnt -n -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tr '\n' ' '))."
+  fi
   [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
   for d in "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
@@ -242,6 +253,9 @@ configure_advanced(){
   pct start "$CTID"
   wait_for_ct_network || die "The container has no working network/DNS after 60 s. Check bridge, IP, gateway and DNS."
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y ca-certificates curl'
+  # Log in as root automatically on the Proxmox console (as Community Scripts
+  # do), so the CT console works without a password. SSH is not installed.
+  pct exec "$CTID" -- bash -lc 'mkdir -p /etc/systemd/system/container-getty@1.service.d && printf "%s\n" "[Service]" "ExecStart=" "ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 \$TERM" > /etc/systemd/system/container-getty@1.service.d/override.conf && systemctl daemon-reload && systemctl restart container-getty@1.service' || warn "Could not enable console autologin; use 'pct enter $CTID' from the host."
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
   # Verify write access and hardlinks in the same process so cleanup is reliable.
   pct exec "$CTID" -- env "DL_SUB=$DL_SUB" "MOVIES_SUB=$MOVIES_SUB" "TV_SUB=$TV_SUB" bash -lc 'set -Eeuo pipefail
@@ -295,7 +309,19 @@ services:
         max-size: \"10m\"
         max-file: \"3\"
 YAML
-cd $APP_DIR && docker compose config -q && docker compose pull && docker compose up -d"
+cd $APP_DIR && docker compose config -q && docker compose pull"
+  local up_out
+  if ! up_out=$(pct exec "$CTID" -- bash -lc "cd $APP_DIR && docker compose up -d" 2>&1); then
+    printf '%s\n' "$up_out"
+    if [[ $up_out == *ip_unprivileged_port_start* ]]; then
+      warn "Known incompatibility between newer Docker/containerd (runc security fix CVE-2025-52881) and the LXC/AppArmor packages on this Proxmox host."
+      warn "Fix on the Proxmox host: apt update && apt full-upgrade (brings a newer lxc-pve), reboot if a new kernel was installed, then run this installer again."
+      warn "Host versions: $(pveversion 2>/dev/null) | $(dpkg-query -W -f='lxc-pve ${Version}' lxc-pve 2>/dev/null)"
+      die "Docker cannot start containers inside the unprivileged LXC on this host yet."
+    fi
+    die "docker compose up failed inside CT $CTID."
+  fi
+  printf '%s\n' "$up_out"
   save_state
   INSTALL_IN_PROGRESS=0
   CREATED_CT=0
@@ -346,7 +372,7 @@ discover_mounts(){
   # Trigger NFS entries configured with x-systemd.automount before scanning
   # active mounts. Until accessed, systemd may expose these as autofs rather
   # than nfs/nfs4, which would otherwise hide a valid media share.
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     [[ -d $target ]] || continue
@@ -358,7 +384,7 @@ discover_mounts(){
   done < <(findmnt --fstab --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
 
   # Scan active mounts after automounts have had a chance to activate.
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     detect_media_dirs "$target" || continue
@@ -368,7 +394,7 @@ discover_mounts(){
 nfs_diagnostics(){
   local target source fstype listing rc found=0
   printf '\nNFS mount diagnostics:\n'
-  while read -r target source fstype; do
+  while IFS=" " read -r target source fstype; do
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
     found=1
     printf '  %s <- %s (%s)\n' "$target" "$source" "$fstype"

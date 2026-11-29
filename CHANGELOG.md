@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.7 - 2026-11-29
+
+- Enable root autologin on the CT's Proxmox console (`container-getty@1` override), as Community Scripts do. The CT has no root password and no SSH server; use the console or `pct enter <CTID>` from the host.
+
+## 0.7.6 - 2026-11-29
+
+- Recognize the Docker start failure `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` (newer runc/containerd with the CVE-2025-52881 fix on a Proxmox host with older LXC/AppArmor packages) and tell the user to update the Proxmox host instead of only printing the raw Docker error. Host `pveversion` and `lxc-pve` versions are printed for diagnostics.
+
+## 0.7.5 - 2026-11-29
+
+- Fix `pct create` failing with `tar: /var/lib/lxc/<CTID>/rootfs: Cannot open: Permission denied`. The installer ran with `umask 077`, so the CT rootfs directory was not accessible to the unprivileged ID map. The installer now uses the normal `umask 022`; its own log, state and backup directories are set to `700` explicitly and the state file is still written as `600`.
+
+## 0.7.4 - 2026-11-29
+
+- README: one-line install command (`bash -c "$(curl -fsSL ...)"`), with the download-and-inspect route kept as an alternative.
+- Fix the pre-install mount check failing with "not an NFS mount (found autofs nfs)" on shares mounted with `x-systemd.automount`. The autofs and NFS entries are stacked on the same path; the check now triggers the automount and reads only the NFS/NFS4 entry.
+
+## 0.7.3 - 2026-11-29
+
+- Fix automatic discovery never finding any NFS mount: the script sets `IFS=$'\n\t'`, so reading the space-separated `findmnt` output put the whole line into one field and every mount was skipped. The mount-scanning loops now split on spaces.
+
 ## 0.7.2 - 2026-11-29
 
 - Automatic discovery now matches media folders case-insensitively and accepts common names: `Downloads`/`download`/`torrents`, `Movies`/`films`, `TV Shows`/`tv`/`series`. Folder names may contain spaces.
