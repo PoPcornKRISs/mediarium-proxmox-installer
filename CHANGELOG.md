@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.2 - 2026-11-29
+
+- Automatic discovery now matches media folders case-insensitively and accepts common names: `Downloads`/`download`/`torrents`, `Movies`/`films`, `TV Shows`/`tv`/`series`. Folder names may contain spaces.
+- The detected folder names are used everywhere (checks, write/hardlink test, `docker-compose.yml`) and saved in the state file. Nothing on the share is renamed.
+- Advanced mode asks for the downloads, movies and TV folder names, pre-filled from what it finds on the mount.
+- When no share matches, the diagnostics list the top-level folders of each NFS mount and say if root on the Proxmox host cannot read it (NFS root squash).
+
 ## 0.7.1 - 2026-11-29
 
 - Fix automatic discovery for NFS shares configured with `x-systemd.automount`: read NFS targets from `/etc/fstab`, trigger them safely with a timeout, then scan active NFS/NFS4 mounts.

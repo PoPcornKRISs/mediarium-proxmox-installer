@@ -8,7 +8,7 @@ An unofficial, Community Scripts-inspired installer for running [Mediarium](http
 
 - Creates a Debian 13 unprivileged LXC (nesting and keyctl enabled for Docker).
 - Waits for working network/DNS inside the CT, then installs Docker Engine and the Compose plugin from Docker's official Debian repository.
-- Automatic mode first triggers NFS mounts configured in `/etc/fstab` (including `x-systemd.automount` entries), then scans active NFS/NFS4 mounts for media shares containing `downloads/`, `movies/` and `tv-shows/`. If exactly one suitable mount is found, it selects it; if several are found, it asks you to choose the one already used by your *arr/download clients.
+- Automatic mode first triggers NFS mounts configured in `/etc/fstab` (including `x-systemd.automount` entries), then scans active NFS/NFS4 mounts for media shares containing a downloads, movies and TV folder (matched case-insensitively; e.g. `downloads/` or `Downloads/`, `movies/` or `Films/`, `tv-shows/`, `TV Shows/`, `tv/` or `Series/`). If exactly one suitable mount is found, it selects it; if several are found, it asks you to choose the one already used by your *arr/download clients.
 - Advanced mode lets you specify the existing mount and the network, storage, resource and permission settings.
 - Reuses the selected NFS export on the Proxmox host and bind-mounts it into the LXC at `/data`; it does not create a second mount or edit `/etc/fstab`.
 - Deploys Mediarium from `ghcr.io/rdborg/mediarium`. The image tag is asked during install and defaults to the `4.1` minor tag (bug-fix releases only). Check the [Mediarium releases](https://github.com/rdborg/Mediarium/releases) for the current version.
@@ -90,7 +90,7 @@ Torrent peer port: TCP/UDP 58264. The upstream documentation notes that it is op
 
 - No live Proxmox/TrueNAS integration test has been completed; a human must validate the first run, Docker's runtime UID behavior and Mediarium's setup wizard.
 - Docker inside an unprivileged LXC depends on the Proxmox, AppArmor and Docker/runc versions in use. If Mediarium does not start, run Diagnostics and check the container log.
-- Automatic discovery currently requires an existing NFS mount with `downloads/`, `movies/` and `tv-shows/` directories. Advanced mode can select a different mountpoint, but the same directory layout is required for the configured Mediarium paths.
+- Automatic discovery requires an existing NFS mount with a downloads, movies and TV folder at its root, using one of the recognized names. For other names, use Advanced mode and type the folder names.
 - NFS behavior depends on the server/export configuration. Hardlink support is tested during installation.
 - The default image tag is a snapshot in time; check the upstream releases for the current version.
 - The installer does not configure UniFi VPN routing or Jellyfin.

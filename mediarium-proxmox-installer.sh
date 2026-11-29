@@ -4,13 +4,18 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.7.1"
+VERSION="0.7.2"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
 HOST_MOUNT="/mnt/media"
 CT_DATA="/data"
 DOWNLOADS_DIR="/data/downloads/mediarium"
+# Media folder names relative to the NFS root. Detected case-insensitively in
+# automatic mode (e.g. "Movies", "TV Shows", "Series" are also accepted).
+DL_SUB="downloads"
+MOVIES_SUB="movies"
+TV_SUB="tv-shows"
 APP_DIR="/opt/mediarium"
 IMAGE_REPO="ghcr.io/rdborg/mediarium"
 IMAGE_TAG="4.1"
@@ -48,6 +53,7 @@ ask(){
 valid_ip(){ local ip=$1 IFS=.; local -a o; read -r -a o <<< "$ip"; [[ ${#o[@]} == 4 ]] || return 1; local n; for n in "${o[@]}"; do [[ $n =~ ^[0-9]{1,3}$ ]] && ((10#$n <= 255)) || return 1; done; }
 valid_cidr(){ [[ $1 == */* ]] || return 1; local p=${1#*/}; [[ $p =~ ^[0-9]{1,2}$ ]] && ((10#$p >= 1 && 10#$p <= 32)) && valid_ip "${1%/*}"; }
 valid_path(){ [[ $1 =~ ^/[A-Za-z0-9._/-]+$ && $1 != *//* && $1 != */../* && $1 != */.. ]]; }
+valid_sub(){ [[ $1 =~ ^[A-Za-z0-9._\ -]+$ && $1 != . && $1 != .. && $1 != .* ]]; }
 valid_tag(){ [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; }
 require_root(){ [[ $EUID == 0 ]] || die "Run as root on a Proxmox VE host."; command -v pct >/dev/null || die "pct not found; this is not a Proxmox host."; }
 
@@ -89,7 +95,7 @@ load_state(){
   source "$STATE"
   [[ ${CTID:-} =~ ^[0-9]{3,6}$ ]] || die "Invalid state file."
 }
-save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
+save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nDL_SUB=%q\nMOVIES_SUB=%q\nTV_SUB=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$DL_SUB" "$MOVIES_SUB" "$TV_SUB" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
 
 # Duplicate-IP check. Only the iputils arping is used, because the other
 # arping implementation has different flags. An arping error is reported as a
@@ -174,6 +180,13 @@ configure_advanced(){
   NFS_SERVER=$(ask "TrueNAS IP or DNS name" "$NFS_SERVER"); valid_ip "$NFS_SERVER" || [[ $NFS_SERVER =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid NFS server."
   NFS_EXPORT=$(ask "NFS export" "$NFS_EXPORT"); valid_path "$NFS_EXPORT" || die "Invalid NFS export path."
   HOST_MOUNT=$(ask "Host mountpoint" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
+  if [[ ${AUTO_MODE:-0} != 1 ]] && [[ -d $HOST_MOUNT ]]; then
+    detect_media_dirs "$HOST_MOUNT" || true
+  fi
+  DL_SUB=$(ask "Downloads folder (relative to $HOST_MOUNT)" "$DL_SUB"); valid_sub "$DL_SUB" || die "Invalid downloads folder name."
+  MOVIES_SUB=$(ask "Movies folder (relative to $HOST_MOUNT)" "$MOVIES_SUB"); valid_sub "$MOVIES_SUB" || die "Invalid movies folder name."
+  TV_SUB=$(ask "TV folder (relative to $HOST_MOUNT)" "$TV_SUB"); valid_sub "$TV_SUB" || die "Invalid TV folder name."
+  DOWNLOADS_DIR="$CT_DATA/$DL_SUB/mediarium"
   PUID=$(ask "Mediarium PUID" "0"); PGID=$(ask "Mediarium PGID" "0")
   if [[ ! $PUID =~ ^[0-9]+$ || ! $PGID =~ ^[0-9]+$ ]] || (( PUID > 65535 || PGID > 65535 )); then die "Invalid UID/GID."; fi
   TZ=$(ask "Timezone" "$TZ"); [[ $TZ =~ ^[A-Za-z0-9_+/-]+$ && $TZ != *..* ]] || die "Invalid timezone."
@@ -200,10 +213,11 @@ configure_advanced(){
   fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
   [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
   [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
-  for d in downloads movies tv-shows; do
+  for d in "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
   done
-  [[ ! -e "$HOST_MOUNT/downloads/mediarium" ]] || warn "Dedicated Mediarium download directory already exists and will be reused."
+  printf 'Media folders: downloads=%s  movies=%s  tv=%s\n' "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"
+  [[ ! -e "$HOST_MOUNT/$DL_SUB/mediarium" ]] || warn "Dedicated Mediarium download directory already exists and will be reused."
   check_ip_free "$bridge"
 
   warn "The CT is set to start on boot. If it starts before the NFS share is mounted on the host, /data would show an empty local directory."
@@ -230,9 +244,9 @@ configure_advanced(){
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y ca-certificates curl'
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
   # Verify write access and hardlinks in the same process so cleanup is reliable.
-  pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
-    mkdir -p /data/downloads/mediarium
-    for d in /data /data/downloads /data/downloads/mediarium /data/movies /data/tv-shows; do
+  pct exec "$CTID" -- env "DL_SUB=$DL_SUB" "MOVIES_SUB=$MOVIES_SUB" "TV_SUB=$TV_SUB" bash -lc 'set -Eeuo pipefail
+    mkdir -p "/data/$DL_SUB/mediarium"
+    for d in /data "/data/$DL_SUB" "/data/$DL_SUB/mediarium" "/data/$MOVIES_SUB" "/data/$TV_SUB"; do
       test -d "$d" || { echo "Missing expected directory: $d" >&2; exit 1; }
       probe="$d/.mediarium-write-test"
       : > "$probe"
@@ -242,8 +256,8 @@ configure_advanced(){
     for d in /data/completed /data/intermediate; do
       if [[ -d "$d" ]]; then probe="$d/.mediarium-write-test"; : > "$probe"; rm -f "$probe"; echo "WRITE OK: $d (optional)"; fi
     done
-    a=/data/downloads/mediarium/.mediarium-hardlink-test
-    b=/data/movies/.mediarium-hardlink-test
+    a="/data/$DL_SUB/mediarium/.mediarium-hardlink-test"
+    b="/data/$MOVIES_SUB/.mediarium-hardlink-test"
     cleanup(){ rm -f "$a" "$b"; }
     trap cleanup EXIT
     printf "mediarium-test\\n" > "$a"
@@ -269,9 +283,9 @@ services:
       PUID: \"$PUID\"
       PGID: \"$PGID\"
       TZ: \"$TZ\"
-      DOWNLOADS_DIR: /data/downloads/mediarium
-      MOVIES_DIR: /data/movies
-      TV_DIR: /data/tv-shows
+      DOWNLOADS_DIR: \"/data/$DL_SUB/mediarium\"
+      MOVIES_DIR: \"/data/$MOVIES_SUB\"
+      TV_DIR: \"/data/$TV_SUB\"
     volumes:
       - ./config:/config
       - /data:/data
@@ -295,13 +309,36 @@ cd $APP_DIR && docker compose config -q && docker compose pull && docker compose
   ok "Mediarium installed (image $IMAGE). Open http://${LXC_IP%/*}:8264"
   info "If the setup wizard asks for a setup code, run on this host: pct exec $CTID -- bash -lc 'docker logs mediarium 2>&1 | grep setup_code'"
   info "To change the image tag later, edit the image line in $APP_DIR/docker-compose.yml inside CT $CTID."
-  warn "Existing /mnt/media NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
+  warn "Existing $HOST_MOUNT NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
   warn "Configure UniFi VPN policy routing separately. Keep LAN access to TrueNAS outside the VPN."
 }
 
 # Automatic mode reuses an existing NFS media mount. It never creates a new
 # mount, edits fstab, renames folders or migrates data.
 MOUNT_CANDIDATES=()
+
+# Find a direct subfolder of $1 whose normalized name (lowercase, without
+# spaces, dashes, underscores and dots) matches one of the given aliases.
+find_subdir(){
+  local root=$1 entry name norm alias; shift
+  for alias in "$@"; do
+    for entry in "$root"/*/; do
+      [[ -d $entry ]] || continue
+      name=${entry%/}; name=${name##*/}
+      norm=${name,,}; norm=${norm//[ ._-]/}
+      if [[ $norm == "$alias" ]] && valid_sub "$name"; then printf '%s' "$name"; return 0; fi
+    done
+  done
+  return 1
+}
+# Sets DL_SUB, MOVIES_SUB and TV_SUB when all three are found under $1.
+detect_media_dirs(){
+  local root=$1 dl mv tv
+  dl=$(find_subdir "$root" downloads download dl torrents) || return 1
+  mv=$(find_subdir "$root" movies movie films film) || return 1
+  tv=$(find_subdir "$root" tvshows tv shows series tvseries television) || return 1
+  DL_SUB=$dl; MOVIES_SUB=$mv; TV_SUB=$tv
+}
 discover_mounts(){
   local target source fstype
   MOUNT_CANDIDATES=()
@@ -324,15 +361,36 @@ discover_mounts(){
   while read -r target source fstype; do
     [[ -n $target && -n $source ]] || continue
     case $fstype in nfs|nfs4) ;; *) continue ;; esac
-    [[ -d "$target/downloads" && -d "$target/movies" && -d "$target/tv-shows" ]] || continue
-    MOUNT_CANDIDATES+=("$target|$source")
+    detect_media_dirs "$target" || continue
+    MOUNT_CANDIDATES+=("$target|$source|$DL_SUB|$MOVIES_SUB|$TV_SUB")
   done < <(findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
 }
+nfs_diagnostics(){
+  local target source fstype listing rc found=0
+  printf '\nNFS mount diagnostics:\n'
+  while read -r target source fstype; do
+    case $fstype in nfs|nfs4) ;; *) continue ;; esac
+    found=1
+    printf '  %s <- %s (%s)\n' "$target" "$source" "$fstype"
+    rc=0
+    listing=$(timeout 10s ls -1Ap "$target" 2>&1) || rc=$?
+    if (( rc != 0 )); then
+      printf '      cannot list contents (exit %s): %s\n' "$rc" "${listing//$'\n'/ }"
+      printf '      root on this host may be squashed by the NAS (check Maproot/Mapall on the NFS share).\n'
+    elif [[ -z $listing ]]; then
+      printf '      (empty)\n'
+    else
+      printf '      folders: %s\n' "$(grep '/$' <<< "$listing" | head -n 15 | tr '\n' ' ')"
+    fi
+  done < <(findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null)
+  (( found )) || printf '  No NFS/NFS4 mounts detected by findmnt.\n'
+}
 show_mount_candidates(){
-  local item i=1
+  local item t s d m v i=1
   printf '\nDetected existing NFS media mounts:\n'
   for item in "${MOUNT_CANDIDATES[@]}"; do
-    printf '  %s) %s  (%s)\n' "$i" "${item%%|*}" "${item#*|}"
+    IFS='|' read -r t s d m v <<< "$item"
+    printf '  %s) %s  (%s)  folders: %s, %s, %s\n' "$i" "$t" "$s" "$d" "$m" "$v"
     ((i+=1))
   done
 }
@@ -345,9 +403,10 @@ configure(){
     printf 'No media or downloads will be moved, renamed or deleted.\n\n'
     discover_mounts
     if (( ${#MOUNT_CANDIDATES[@]} == 0 )); then
-      printf '\nNFS mount diagnostics:\n'
-      findmnt --raw --noheadings --output TARGET,SOURCE,FSTYPE 2>/dev/null | awk '$3=="nfs" || $3=="nfs4" {printf "  %s <- %s (%s)\n",$1,$2,$3; found=1} END {if (!found) print "  No NFS/NFS4 mounts detected by findmnt."}'
-      printf '\nExpected these folders at the mount root: downloads/, movies/, tv-shows/\n'
+      nfs_diagnostics
+      printf '\nExpected a downloads folder, a movies folder and a TV folder at the mount root.\n'
+      printf 'Accepted names (any case): downloads/download/torrents, movies/films, tv-shows/tv/tv shows/series.\n'
+      printf 'If your folders are named differently, use Advanced installation and type the folder names.\n'
       printf 'Existing Proxmox mountpoints were not changed.\n'
       die "Automatic detection found no matching NFS media root. Use Advanced installation or send the diagnostics above."
     fi
@@ -360,14 +419,15 @@ configure(){
       [[ $selection =~ ^[0-9]+$ ]] && (( selection >= 1 && selection <= ${#MOUNT_CANDIDATES[@]} )) || die "Invalid mount selection."
       item=${MOUNT_CANDIDATES[$((selection-1))]}
     fi
-    HOST_MOUNT=${item%%|*}
-    item=${item#*|}
+    IFS='|' read -r HOST_MOUNT item DL_SUB MOVIES_SUB TV_SUB <<< "$item"
+    DOWNLOADS_DIR="$CT_DATA/$DL_SUB/mediarium"
     [[ $item == *:* ]] || die "Could not parse NFS source: $item"
     NFS_SERVER=${item%%:*}
     NFS_EXPORT=${item#*:}
     AUTO_MODE=1
     printf '\nDetected media mount: %s\n' "$HOST_MOUNT"
     printf 'NFS source: %s:%s\n' "$NFS_SERVER" "$NFS_EXPORT"
+    printf 'Media folders: %s, %s, %s\n' "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"
     printf 'Defaults: 4 CPU, 4 GB RAM, 24 GB disk, UID/GID 0:0, Europe/Oslo.\n\n'
   else
     AUTO_MODE=0
