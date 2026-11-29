@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 - 2026-11-29
+
+- Rework the installer menu into a clearer Community Scripts-inspired layout with separate Automatic and Advanced installation paths.
+- Automatic mode scans active NFS/NFS4 mounts and recognizes existing media roots containing `downloads/`, `movies/` and `tv-shows/`.
+- Automatically reuses the only matching mount; asks the user to choose when multiple existing media mounts are found.
+- Keeps existing *arr apps, downloads and media untouched; Mediarium continues to use its own `downloads/mediarium` folder.
+- Automatic mode uses sensible resource and permission defaults and only asks for the CT ID and static LXC IP; Advanced mode retains manual configuration.
+- Update README with the migration flow and mount-detection behavior.
+
 ## 0.6.0 - 2026-11-29
 
 Fixes from an independent review of 0.5.0. Still pre-release: no live Proxmox + TrueNAS run has been completed.
