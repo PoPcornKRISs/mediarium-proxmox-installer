@@ -4,12 +4,13 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.4.0"
+VERSION="0.5.0"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
 HOST_MOUNT="/mnt/media"
 CT_DATA="/data"
+DOWNLOADS_DIR="/data/downloads/mediarium"
 APP_DIR="/opt/mediarium"
 IMAGE="ghcr.io/rdborg/mediarium:latest"
 TZ="Europe/Oslo"
@@ -37,7 +38,19 @@ init(){
   touch "$LOG"; chmod 600 "$LOG"
   exec > >(tee -a "$LOG") 2>&1
 }
-on_error(){ local rc=$?; ((rc==0)) || warn "Stopped with exit $rc. Log: ${LOG:-$LOG_DIR}"; }
+INSTALL_IN_PROGRESS=0
+CREATED_CT=0
+on_error(){
+  local rc=$?
+  if (( rc != 0 )); then
+    warn "Stopped with exit $rc. Log: ${LOG:-$LOG_DIR}"
+    if (( INSTALL_IN_PROGRESS == 1 && CREATED_CT == 1 )); then
+      warn "Removing only the newly created CT $CTID after failed installation; NFS data and host mount are untouched."
+      pct stop "$CTID" >/dev/null 2>&1 || true
+      pct destroy "$CTID" --purge 1 >/dev/null 2>&1 || warn "Automatic CT cleanup failed; inspect CT $CTID manually."
+    fi
+  fi
+}
 trap on_error EXIT
 
 load_state(){
@@ -47,10 +60,10 @@ load_state(){
   source "$STATE"
   [[ ${CTID:-} =~ ^[0-9]{3,6}$ ]] || die "Invalid state file."
 }
-save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
+save_state(){ printf 'CTID=%q\nNFS_SERVER=%q\nNFS_EXPORT=%q\nHOST_MOUNT=%q\nCT_DATA=%q\nDOWNLOADS_DIR=%q\nAPP_DIR=%q\nPUID=%q\nPGID=%q\nTZ=%q\nIMAGE=%q\nLXC_IP=%q\n' "$CTID" "$NFS_SERVER" "$NFS_EXPORT" "$HOST_MOUNT" "$CT_DATA" "$DOWNLOADS_DIR" "$APP_DIR" "$PUID" "$PGID" "$TZ" "$IMAGE" "$LXC_IP" > "$STATE"; chmod 600 "$STATE"; }
 
 configure(){
-  local bridge rootstore tmpl storage rootgb cores ram swap host
+  local bridge rootstore tmpl storage template_storage rootgb cores ram swap host
   CTID=$(ask "CT ID" "120")
   if [[ ! $CTID =~ ^[0-9]{3,6}$ ]] || (( CTID < 100 )); then die "Invalid CTID."; fi
   pct status "$CTID" >/dev/null 2>&1 && die "CTID already exists."
@@ -84,19 +97,33 @@ configure(){
   fstype=$(findmnt -n -o FSTYPE --target "$HOST_MOUNT")
   [[ $fstype == nfs || $fstype == nfs4 ]] || die "$HOST_MOUNT is not an NFS mount (found $fstype)."
   [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
-  for d in downloads movies tv-shows; do
+  for d in downloads movies tv-shows completed intermediate; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
   done
+  [[ ! -e "$HOST_MOUNT/downloads/mediarium" ]] || warn "Dedicated Mediarium download directory already exists and will be reused."
+  if ip -o -4 addr show | awk -v ip="${LXC_IP%/*}" '$4 ~ ("^" ip "/"){found=1} END{exit !found}'; then
+    die "The selected LXC IP is already assigned to this Proxmox host."
+  fi
+  if command -v arping >/dev/null 2>&1; then
+    arping -D -c 2 -w 3 -I "$bridge" "${LXC_IP%/*}" >/dev/null 2>&1 || die "The selected LXC IP appears to be in use on the LAN."
+  else
+    warn "arping is unavailable; duplicate-IP detection is limited to this Proxmox host."
+  fi
 
-  tmpl=$(pveam list local 2>/dev/null | awk '/debian-13-standard_.*_amd64.tar.zst/{print $1;exit}')
+  template_storage=$(pvesm status --content vztmpl | awk 'NR>1 && $3=="active"{print $1;exit}')
+  [[ -n $template_storage ]] || die "No active storage supports container templates (vztmpl)."
+  tmpl=$(pveam list "$template_storage" 2>/dev/null | awk '/debian-13-standard_.*_amd64.tar.zst/{print $1;exit}')
   if [[ -z $tmpl ]]; then
     pveam update
-    local avail; avail=$(pveam available --section system | awk '/debian-13-standard_.*_amd64.tar.zst/{print $2;exit}')
-    [[ -n $avail ]] || die "Debian 13 template unavailable. Download a Debian template and retry."
-    pveam download local "$avail"
-    tmpl="local:vztmpl/$avail"
+    local avail
+    avail=$(pveam available --section system | awk '/debian-13-standard_.*_amd64.tar.zst/{print $2;exit}')
+    [[ -n $avail ]] || die "Debian 13 template unavailable in configured Proxmox repositories."
+    pveam download "$template_storage" "$avail"
+    tmpl="$template_storage:vztmpl/$avail"
   fi
+  INSTALL_IN_PROGRESS=1
   pct create "$CTID" "$tmpl" --hostname "$host" --unprivileged 1 --cores "$cores" --memory "$ram" --swap "$swap" --rootfs "$storage:$rootgb" --net0 "name=eth0,bridge=$bridge,ip=$LXC_IP,gw=$gw,type=veth" --features nesting=1,keyctl=1 --onboot 1 --ostype debian --timezone host
+  CREATED_CT=1
   pct set "$CTID" -mp0 "$HOST_MOUNT,mp=$CT_DATA,backup=0"
   pct start "$CTID"
   sleep 3
@@ -104,14 +131,15 @@ configure(){
   pct exec "$CTID" -- bash -lc 'install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
   # Verify write access and hardlinks in the same process so cleanup is reliable.
   pct exec "$CTID" -- bash -lc 'set -Eeuo pipefail
-    for d in /data /data/downloads /data/completed /data/intermediate /data/movies /data/tv-shows; do
+    mkdir -p /data/downloads/mediarium
+    for d in /data /data/downloads /data/downloads/mediarium /data/completed /data/intermediate /data/movies /data/tv-shows; do
       test -d "$d" || { echo "Missing expected directory: $d" >&2; exit 1; }
       probe="$d/.mediarium-write-test"
       : > "$probe"
       rm -f "$probe"
       echo "WRITE OK: $d"
     done
-    a=/data/downloads/.mediarium-hardlink-test
+    a=/data/downloads/mediarium/.mediarium-hardlink-test
     b=/data/movies/.mediarium-hardlink-test
     cleanup(){ rm -f "$a" "$b"; }
     trap cleanup EXIT
@@ -138,15 +166,22 @@ services:
       PUID: \"$PUID\"
       PGID: \"$PGID\"
       TZ: \"$TZ\"
-      DOWNLOADS_DIR: /data/downloads
+      DOWNLOADS_DIR: /data/downloads/mediarium
       MOVIES_DIR: /data/movies
       TV_DIR: /data/tv-shows
     volumes:
       - ./config:/config
       - /data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 YAML
 cd $APP_DIR && docker compose config -q && docker compose pull && docker compose up -d"
   save_state
+  INSTALL_IN_PROGRESS=0
+  CREATED_CT=0
   ok "Mediarium installed. Open http://${LXC_IP%/*}:8264"
   warn "Existing /mnt/media NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
   warn "Configure UniFi VPN policy routing separately. Keep LAN access to TrueNAS outside the VPN."
