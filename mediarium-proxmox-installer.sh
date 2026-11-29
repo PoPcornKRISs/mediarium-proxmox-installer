@@ -4,7 +4,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 umask 077
 
-VERSION="0.6.0"
+VERSION="0.7.0"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -28,7 +28,23 @@ ok(){ printf '[ OK ] %s\n' "$*"; }
 warn(){ printf '[WARN] %s\n' "$*" >&2; }
 die(){ printf '[FAIL] %s\n' "$*" >&2; exit 1; }
 confirm(){ local a; read -r -p "$1 [y/N]: " a; [[ "${a,,}" == y || "${a,,}" == yes ]]; }
-ask(){ local a; read -r -p "$1 [$2]: " a; printf '%s' "${a:-$2}"; }
+ask(){
+  local a
+  if [[ ${AUTO_MODE:-0} == 1 ]]; then
+    case $1 in
+      "CT ID"|"Static IPv4/CIDR")
+        read -r -p "$1 [$2]: " a
+        printf '%s' "${a:-$2}"
+        ;;
+      *)
+        printf '%s' "$2"
+        ;;
+    esac
+    return 0
+  fi
+  read -r -p "$1 [$2]: " a
+  printf '%s' "${a:-$2}"
+}
 valid_ip(){ local ip=$1 IFS=.; local -a o; read -r -a o <<< "$ip"; [[ ${#o[@]} == 4 ]] || return 1; local n; for n in "${o[@]}"; do [[ $n =~ ^[0-9]{1,3}$ ]] && ((10#$n <= 255)) || return 1; done; }
 valid_cidr(){ [[ $1 == */* ]] || return 1; local p=${1#*/}; [[ $p =~ ^[0-9]{1,2}$ ]] && ((10#$p >= 1 && 10#$p <= 32)) && valid_ip "${1%/*}"; }
 valid_path(){ [[ $1 =~ ^/[A-Za-z0-9._/-]+$ && $1 != *//* && $1 != */../* && $1 != */.. ]]; }
@@ -144,7 +160,7 @@ wait_for_app(){
   return 1
 }
 
-configure(){
+configure_advanced(){
   local bridge rootstore tmpl storage template_storage rootgb cores ram swap host protect=0
   CTID=$(ask "CT ID" "120")
   if [[ ! $CTID =~ ^[0-9]{3,6}$ ]] || (( CTID < 100 )); then die "Invalid CTID."; fi
@@ -278,6 +294,63 @@ cd $APP_DIR && docker compose config -q && docker compose pull && docker compose
   warn "Configure UniFi VPN policy routing separately. Keep LAN access to TrueNAS outside the VPN."
 }
 
+# Automatic mode reuses an existing NFS media mount. It never creates a new
+# mount, edits fstab, renames folders or migrates data.
+MOUNT_CANDIDATES=()
+discover_mounts(){
+  local target source
+  MOUNT_CANDIDATES=()
+  while read -r target source; do
+    [[ -n $target && -n $source ]] || continue
+    [[ -d "$target/downloads" && -d "$target/movies" && -d "$target/tv-shows" ]] || continue
+    MOUNT_CANDIDATES+=("$target|$source")
+  done < <(findmnt -rn -t nfs,nfs4 -o TARGET,SOURCE)
+}
+show_mount_candidates(){
+  local item i=1
+  printf '\nDetected existing NFS media mounts:\n'
+  for item in "${MOUNT_CANDIDATES[@]}"; do
+    printf '  %s) %s  (%s)\n' "$i" "${item%%|*}" "${item#*|}"
+    ((i+=1))
+  done
+}
+configure(){
+  local mode=${1:-auto} item selection
+  [[ $mode == auto || $mode == advanced ]] || die "Unknown install mode."
+  if [[ $mode == auto ]]; then
+    printf '\nAUTOMATIC INSTALLATION\n'
+    printf 'Detecting existing NFS media mounts and reusing your current library.\n'
+    printf 'No media or downloads will be moved, renamed or deleted.\n\n'
+    discover_mounts
+    if (( ${#MOUNT_CANDIDATES[@]} == 0 )); then
+      die "No suitable NFS mount found. Expected downloads/, movies/ and tv-shows/ on an existing NFS mount. Use Advanced installation to inspect settings."
+    fi
+    show_mount_candidates
+    if (( ${#MOUNT_CANDIDATES[@]} == 1 )); then
+      item=${MOUNT_CANDIDATES[0]}
+    else
+      read -r -p "Select the mount already used by your *arr/download clients [1]: " selection
+      selection=${selection:-1}
+      [[ $selection =~ ^[0-9]+$ ]] && (( selection >= 1 && selection <= ${#MOUNT_CANDIDATES[@]} )) || die "Invalid mount selection."
+      item=${MOUNT_CANDIDATES[$((selection-1))]}
+    fi
+    HOST_MOUNT=${item%%|*}
+    item=${item#*|}
+    [[ $item == *:* ]] || die "Could not parse NFS source: $item"
+    NFS_SERVER=${item%%:*}
+    NFS_EXPORT=${item#*:}
+    AUTO_MODE=1
+    printf '\nDetected media mount: %s\n' "$HOST_MOUNT"
+    printf 'NFS source: %s:%s\n' "$NFS_SERVER" "$NFS_EXPORT"
+    printf 'Defaults: 4 CPU, 4 GB RAM, 24 GB disk, UID/GID 0:0, Europe/Oslo.\n\n'
+  else
+    AUTO_MODE=0
+    printf '\nADVANCED INSTALLATION\n'
+    printf 'All network, storage, permissions and resource settings can be changed.\n\n'
+  fi
+  configure_advanced
+  AUTO_MODE=0
+}
 status(){
   load_state
   pct status "$CTID"
@@ -340,17 +413,38 @@ uninstall(){
 menu(){
   while true; do
     clear 2>/dev/null || true
-    printf 'Mediarium Proxmox Installer v%s\n\n1) Install\n2) Status\n3) Update\n4) Backup config\n5) Rollback config\n6) Logs\n7) Diagnostics\n8) Uninstall LXC\n0) Exit\n' "$VERSION"
-    local c; read -r -p 'Choose: ' c
+    printf '\033[1;36m'
+    printf '============================================================\n'
+    printf '              MEDIARIUM PROXMOX LXC INSTALLER\n'
+    printf '                         v%s\n' "$VERSION"
+    printf '============================================================\n'
+    printf '\033[0m\n'
+    printf '\033[1;32mINSTALL\033[0m\n'
+    printf '  1) Automatic installation   (recommended)\n'
+    printf '  2) Advanced installation\n\n'
+    printf '\033[1;36mMANAGEMENT\033[0m\n'
+    printf '  3) Status\n'
+    printf '  4) Update Mediarium\n'
+    printf '  5) Backup configuration\n'
+    printf '  6) Restore / rollback\n'
+    printf '  7) View logs\n'
+    printf '  8) Diagnostics\n'
+    printf '  9) Uninstall LXC\n\n'
+    printf '  0) Exit\n\n'
+    printf 'Automatic mode detects and reuses your existing NFS media mount.\n'
+    printf 'Existing *arr apps, downloads and media are left untouched.\n\n'
+    local c
+    read -r -p 'Select an option: ' c
     case $c in
-      1) run_action configure; read -r -p 'Enter to continue' _ ;;
-      2) run_action status; read -r -p 'Enter to continue' _ ;;
-      3) run_action update; read -r -p 'Enter to continue' _ ;;
-      4) run_action backup; read -r -p 'Enter to continue' _ ;;
-      5) run_action rollback; read -r -p 'Enter to continue' _ ;;
-      6) run_action logs ;;
-      7) run_action diagnostics; read -r -p 'Enter to continue' _ ;;
-      8) run_action uninstall; read -r -p 'Enter to continue' _ ;;
+      1) run_action configure auto; read -r -p 'Press Enter to return to menu' _ ;;
+      2) run_action configure advanced; read -r -p 'Press Enter to return to menu' _ ;;
+      3) run_action status; read -r -p 'Press Enter to return to menu' _ ;;
+      4) run_action update; read -r -p 'Press Enter to return to menu' _ ;;
+      5) run_action backup; read -r -p 'Press Enter to return to menu' _ ;;
+      6) run_action rollback; read -r -p 'Press Enter to return to menu' _ ;;
+      7) run_action logs ;;
+      8) run_action diagnostics; read -r -p 'Press Enter to return to menu' _ ;;
+      9) run_action uninstall; read -r -p 'Press Enter to return to menu' _ ;;
       0) exit 0 ;;
       *) warn "Invalid choice"; sleep 1 ;;
     esac
