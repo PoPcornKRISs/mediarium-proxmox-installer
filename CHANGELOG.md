@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.7 - 2026-11-29
+
+- Enable root autologin on the CT's Proxmox console (`container-getty@1` override), as Community Scripts do. The CT has no root password and no SSH server; use the console or `pct enter <CTID>` from the host.
+
 ## 0.7.6 - 2026-11-29
 
 - Recognize the Docker start failure `open sysctl net.ipv4.ip_unprivileged_port_start file: reopen fd 8: permission denied` (newer runc/containerd with the CVE-2025-52881 fix on a Proxmox host with older LXC/AppArmor packages) and tell the user to update the Proxmox host instead of only printing the raw Docker error. Host `pveversion` and `lxc-pve` versions are printed for diagnostics.

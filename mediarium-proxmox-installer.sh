@@ -8,7 +8,7 @@ IFS=$'\n\t'
 # log, state and backup directories are restricted explicitly in init().
 umask 022
 
-VERSION="0.7.6"
+VERSION="0.7.7"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -253,6 +253,9 @@ configure_advanced(){
   pct start "$CTID"
   wait_for_ct_network || die "The container has no working network/DNS after 60 s. Check bridge, IP, gateway and DNS."
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y ca-certificates curl'
+  # Log in as root automatically on the Proxmox console (as Community Scripts
+  # do), so the CT console works without a password. SSH is not installed.
+  pct exec "$CTID" -- bash -lc 'mkdir -p /etc/systemd/system/container-getty@1.service.d && printf "%s\n" "[Service]" "ExecStart=" "ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 \$TERM" > /etc/systemd/system/container-getty@1.service.d/override.conf && systemctl daemon-reload && systemctl restart container-getty@1.service' || warn "Could not enable console autologin; use 'pct enter $CTID' from the host."
   pct exec "$CTID" -- bash -lc 'export DEBIAN_FRONTEND=noninteractive && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc && . /etc/os-release && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin && systemctl enable --now docker'
   # Verify write access and hardlinks in the same process so cleanup is reliable.
   pct exec "$CTID" -- env "DL_SUB=$DL_SUB" "MOVIES_SUB=$MOVIES_SUB" "TV_SUB=$TV_SUB" bash -lc 'set -Eeuo pipefail

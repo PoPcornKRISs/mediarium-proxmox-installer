@@ -53,6 +53,8 @@ Choose **Automatic installation** for the normal migration path. It detects exis
 
 Choose **Advanced installation** to manually set the network, mountpoint, UID/GID, timezone, image tag and LXC resources. Both modes require an already-mounted NFS share and refuse to create a new mount or modify `/etc/fstab`.
 
+The CT console in the Proxmox web UI logs in as root automatically; the CT has no root password and no SSH server. From the host shell you can also use `pct enter <CTID>`.
+
 When the install finishes, open `http://<LXC-IP>:8264`. If the setup wizard asks for a one-time setup code, the installer prints the command to find it (`docker logs mediarium | grep setup_code` inside the CT).
 
 ## Important NFS / unprivileged LXC note
