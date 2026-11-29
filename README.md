@@ -8,10 +8,10 @@ An unofficial, Community Scripts-inspired installer for running [Mediarium](http
 
 - Creates a Debian 13 unprivileged LXC.
 - Installs Docker Engine and the Compose plugin from Docker's official Debian repository.
-- Mounts a TrueNAS NFS export on the Proxmox host and bind-mounts it into the LXC at `/data`.
+- Reuses an already-mounted TrueNAS NFS export on the Proxmox host (default `/mnt/media`) and bind-mounts it into the LXC at `/data`; it does not create a second mount or edit `/etc/fstab`.
 - Deploys Mediarium using the upstream `ghcr.io/rdborg/mediarium:latest` image.
-- Creates `/data/downloads`, `/data/movies` and `/data/tv` when permissions allow.
-- Checks write access and hardlink support.
+- Preserves the existing media directory structure (`downloads`, `completed`, `intermediate`, `movies`, `tv-shows`, etc.) without creating replacement library folders.
+- Tests write access in the existing media directories and verifies hardlinks between `/data/downloads` and `/data/movies` before deployment.
 - Provides a menu for status, update, backup, rollback, logs, diagnostics and uninstall.
 
 ## Requirements
@@ -32,11 +32,11 @@ less mediarium-proxmox-installer.sh
 bash mediarium-proxmox-installer.sh
 ```
 
-The menu asks for the CT ID, network, NFS export, UID/GID, timezone and LXC resources. Defaults are suggestions, not assumptions about your network.
+The menu asks for the CT ID, network, NFS export, UID/GID, timezone and LXC resources. For the tested TrueNAS setup, defaults are `192.168.1.186:/mnt/Vault/Media` mounted at `/mnt/media`. The installer refuses to proceed unless that exact NFS source is already mounted. It does not add an NFS entry to `/etc/fstab`.
 
 ## Important NFS / unprivileged LXC note
 
-With the usual Proxmox UID mapping, container UID 1000 maps to host UID 101000 (and GID 1000 to host GID 101000). Your TrueNAS dataset ACL must allow that mapped identity, or you must configure matching custom ID mapping on Proxmox. Do not solve this by making the dataset world-writable. The script does not modify TrueNAS ACLs.
+This deployment reuses the existing unprivileged-LXC/NFS access pattern verified on the target host. Container root appears as `65534:65534` on the NFS mount and the existing qBittorrent container successfully writes to the media directories. The installer's default PUID/PGID is therefore `0:0` to preserve that tested behavior; the LXC itself remains unprivileged. Do not change PUID/PGID or TrueNAS ACLs without repeating the write and hardlink tests. The script does not modify TrueNAS ACLs.
 
 All media folders are under one `/data` mount so hardlinks can work when the NFS server/export supports them. The installer tests this but cannot guarantee every download client/import workflow.
 
@@ -56,20 +56,20 @@ Torrent peer port: TCP/UDP 58264. The upstream documentation notes that it is op
 | NFS media root | `/data` inside LXC |
 | Downloads | `/data/downloads` |
 | Movies | `/data/movies` |
-| TV | `/data/tv` |
+| TV | `/data/tv-shows` |
 | Torrent peers | TCP/UDP 58264 |
 
 ## Backups and rollback
 
 The menu's backup covers Mediarium's config directory and Compose file. It does **not** back up media files or downloads. Keep independent TrueNAS snapshots/backups. Rollback restores the saved config and Compose file; it does not roll back media data.
 
-Uninstall removes the LXC and its local config. The NFS export and media data are intentionally left untouched. The Proxmox NFS mount and systemd dependency are retained for manual review; remove them yourself only after confirming no other workload uses the mount.
+Uninstall removes the LXC and its local config. The NFS export and media data are intentionally left untouched. The existing Proxmox NFS mount is not created, modified or removed by this installer.
 
 ## Known limitations
 
 - No live Proxmox/TrueNAS integration test has been completed.
-- The default UID/GID mapping may require TrueNAS ACL changes.
-- NFS behavior depends on the server/export configuration.
+- The installer expects the existing `/mnt/media` NFS mount and the current directory names; it will stop if the mount source differs.
+- NFS behavior depends on the server/export configuration. Hardlink support is tested during installation.
 - The installer does not configure UniFi VPN routing or Jellyfin.
 - The script currently uses the Debian 13 template when available; template availability depends on Proxmox repositories.
 - Updating the `:latest` image follows upstream Mediarium releases. Consider pinning a version tag for stricter change control.
