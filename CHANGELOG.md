@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 - 2026-11-30
+
+- README and installer messages are now general: removed setup-specific UniFi/VPN instructions.
+
 ## 0.8.0 - 2026-11-29
 
 - Automatic mode asks no questions besides the final confirmation: it uses the first free CT ID from Proxmox (`pvesh get /cluster/nextid`) and DHCP.

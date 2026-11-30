@@ -49,7 +49,7 @@ bash mediarium-proxmox-installer.sh
 
 The menu header shows the installer version. GitHub can serve a cached copy for a few minutes after a change.
 
-Choose **Automatic installation** for the normal migration path. It detects existing NFS mounts with the expected media folders, reuses the existing mount and source, and applies sensible defaults (4 CPU, 4 GB RAM, 24 GB root disk, PUID/PGID `0:0`, Europe/Oslo, image tag `4.1`). It uses the first free CT ID (as suggested by Proxmox) and DHCP, and asks no questions except a final confirmation; if multiple suitable NFS mounts exist, it asks which one your *arr/download clients already use. The installer prints the address and MAC the CT got: give it a fixed IP / DHCP reservation in your router (required if a UniFi VPN policy route targets the CT's IP).
+Choose **Automatic installation** for the normal migration path. It detects existing NFS mounts with the expected media folders, reuses the existing mount and source, and applies sensible defaults (4 CPU, 4 GB RAM, 24 GB root disk, PUID/PGID `0:0`, Europe/Oslo, image tag `4.1`). It uses the first free CT ID (as suggested by Proxmox) and DHCP, and asks no questions except a final confirmation; if multiple suitable NFS mounts exist, it asks which one your *arr/download clients already use. The installer prints the address and MAC the CT got: give it a fixed IP / DHCP reservation in your router so the address does not change.
 
 Choose **Advanced installation** to manually set the CT ID, a static IP instead of DHCP, the network, mountpoint, UID/GID, timezone, image tag and LXC resources. Both modes require an already-mounted NFS share and refuse to create a new mount or modify `/etc/fstab`.
 
@@ -69,11 +69,11 @@ The CT is set to start on boot. If it starts before the NFS share is mounted on 
 
 During install you are asked (default: no) whether to make that empty local directory immutable (`chattr +i`). While NFS is mounted nothing changes; if NFS is missing, writes fail instead of filling the local disk. The installer refuses to do this if the local directory is not empty. To undo it, unmount the NFS share, run `chattr -i /mnt/media`, and mount the share again. Also make sure the host mounts the share early at boot (`_netdev`, and `x-systemd.automount` or a mount unit ordered before guests start); the installer does not touch `/etc/fstab`.
 
-## Networking / VPN
+## Networking
 
-The installer does **not** change UniFi routing, VPN policies, firewall rules or port forwarding. Configure your UniFi policy route for the LXC IP separately. Keep a direct LAN route to TrueNAS so NFS traffic does not get sent into the VPN. The web UI is HTTP on TCP 8264; do not expose it directly to the public internet.
+The installer does **not** change router settings, firewall rules or port forwarding. The web UI is HTTP on TCP 8264; do not expose it directly to the public internet.
 
-Torrent peer port: TCP/UDP 58264. The upstream documentation notes that it is optional and is not used while Mediarium's built-in VPN is connected.
+Torrent peer port: TCP/UDP 58264 (optional, see the upstream documentation).
 
 ## Paths and ports
 
@@ -105,7 +105,7 @@ Torrent peer port: TCP/UDP 58264. The upstream documentation notes that it is op
 - Automatic discovery requires an existing NFS mount with a downloads, movies and TV folder at its root, using one of the recognized names. For other names, use Advanced mode and type the folder names.
 - NFS behavior depends on the server/export configuration. Hardlink support is tested during installation.
 - The default image tag is a snapshot in time; check the upstream releases for the current version.
-- The installer does not configure UniFi VPN routing or Jellyfin.
+- The installer does not configure router/firewall settings or media servers such as Jellyfin.
 - The script uses the Debian 13 template; template availability depends on Proxmox repositories.
 - Defaults (IP addresses, export path, folder names) are specific to the author's setup.
 

@@ -8,7 +8,7 @@ IFS=$'\n\t'
 # log, state and backup directories are restricted explicitly in init().
 umask 022
 
-VERSION="0.8.0"
+VERSION="0.8.1"
 CTID="120"
 NFS_SERVER="192.168.1.186"
 NFS_EXPORT="/mnt/Vault/Media"
@@ -342,12 +342,11 @@ cd $APP_DIR && docker compose config -q && docker compose pull"
   fi
   ok "Mediarium installed (image $IMAGE). Open http://$addr:8264"
   if [[ $LXC_IP == dhcp ]]; then
-    warn "The CT got its address from DHCP ($addr, MAC $(pct config "$CTID" | sed -n 's/.*hwaddr=\([0-9A-Fa-f:]*\).*/\1/p')). Make a fixed IP / DHCP reservation for it in UniFi, otherwise the address (and a VPN policy route that uses it) can change."
+    warn "The CT got its address from DHCP ($addr, MAC $(pct config "$CTID" | sed -n 's/.*hwaddr=\([0-9A-Fa-f:]*\).*/\1/p')). Give it a fixed IP / DHCP reservation in your router so the address does not change."
   fi
   info "If the setup wizard asks for a setup code, run on this host: pct exec $CTID -- bash -lc 'docker logs mediarium 2>&1 | grep setup_code'"
   info "To change the image tag later, edit the image line in $APP_DIR/docker-compose.yml inside CT $CTID."
   warn "Existing $HOST_MOUNT NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
-  warn "Configure UniFi VPN policy routing separately. Keep LAN access to TrueNAS outside the VPN."
 }
 
 # Automatic mode reuses an existing NFS media mount. It never creates a new
