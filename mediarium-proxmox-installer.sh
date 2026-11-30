@@ -8,10 +8,11 @@ IFS=$'\n\t'
 # log, state and backup directories are restricted explicitly in init().
 umask 022
 
-VERSION="0.8.1"
+VERSION="0.8.2"
 CTID="120"
-NFS_SERVER="192.168.1.186"
-NFS_EXPORT="/mnt/Vault/Media"
+# NFS server and export are read from the existing mount on the host.
+NFS_SERVER=""
+NFS_EXPORT=""
 HOST_MOUNT="/mnt/media"
 CT_DATA="/data"
 DOWNLOADS_DIR="/data/downloads/mediarium"
@@ -24,7 +25,9 @@ APP_DIR="/opt/mediarium"
 IMAGE_REPO="ghcr.io/rdborg/mediarium"
 IMAGE_TAG="4.1"
 IMAGE="$IMAGE_REPO:$IMAGE_TAG"
-TZ="Europe/Oslo"
+# Timezone of the Proxmox host, UTC if it cannot be read.
+TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
+[[ $TZ =~ ^[A-Za-z0-9_+/-]+$ && $TZ != *..* ]] || TZ="Etc/UTC"
 PUID="0"
 PGID="0"
 LOG_DIR="/var/log/mediarium-installer"
@@ -168,6 +171,23 @@ wait_for_app(){
   return 1
 }
 
+# Read NFS server and export from the active mount at $HOST_MOUNT. With
+# x-systemd.automount an autofs mount sits underneath the NFS mount at the same
+# path, so findmnt reports two entries: trigger the automount, then use only
+# the topmost NFS/NFS4 entry. Never creates a mount or edits fstab.
+resolve_nfs_mount(){
+  local src fstype
+  timeout 10s ls -A "$HOST_MOUNT" >/dev/null 2>&1 || true
+  mountpoint -q "$HOST_MOUNT" || die "$HOST_MOUNT is not mounted. Mount the NFS export on the Proxmox host first."
+  src=$(findmnt -n -t nfs,nfs4 -o SOURCE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  fstype=$(findmnt -n -t nfs,nfs4 -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
+  if [[ $fstype != nfs && $fstype != nfs4 ]]; then
+    die "$HOST_MOUNT has no active NFS mount (found: $(findmnt -n -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tr '\n' ' '))."
+  fi
+  [[ $src == *:* ]] || die "Could not parse NFS source at $HOST_MOUNT: $src"
+  NFS_SERVER=${src%%:*}
+  NFS_EXPORT=${src#*:}
+}
 configure_advanced(){
   local bridge gw_default rootstore tmpl storage template_storage rootgb cores ram swap host protect=0
   local next_id
@@ -179,8 +199,8 @@ configure_advanced(){
   bridge=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}' || true)
   bridge=${bridge:-$(awk '/^[[:space:]]*iface[[:space:]]+vmbr[0-9]+[[:space:]]+inet/{print $2;exit}' /etc/network/interfaces 2>/dev/null || true)}
   bridge=$(ask "Bridge" "${bridge:-vmbr0}"); [[ -d /sys/class/net/$bridge ]] || die "Bridge not found."
-  LXC_IP=$(ask "IPv4: dhcp or static IP/CIDR (e.g. 192.168.1.188/24)" "dhcp"); LXC_IP=${LXC_IP,,}
-  [[ $LXC_IP == dhcp ]] || valid_cidr "$LXC_IP" || die "Invalid IP/CIDR (use dhcp or e.g. 192.168.1.188/24)."
+  LXC_IP=$(ask "IPv4: dhcp or static IP/CIDR (e.g. 192.168.1.50/24)" "dhcp"); LXC_IP=${LXC_IP,,}
+  [[ $LXC_IP == dhcp ]] || valid_cidr "$LXC_IP" || die "Invalid IP/CIDR (use dhcp or e.g. 192.168.1.50/24)."
   local gw="" net0
   if [[ $LXC_IP == dhcp ]]; then
     net0="name=eth0,bridge=$bridge,ip=dhcp,type=veth"
@@ -189,10 +209,10 @@ configure_advanced(){
     gw=$(ask "Gateway" "${gw_default:-192.168.1.1}"); valid_ip "$gw" || die "Invalid gateway."
     net0="name=eth0,bridge=$bridge,ip=$LXC_IP,gw=$gw,type=veth"
   fi
-  NFS_SERVER=$(ask "TrueNAS IP or DNS name" "$NFS_SERVER"); valid_ip "$NFS_SERVER" || [[ $NFS_SERVER =~ ^[A-Za-z0-9.-]+$ ]] || die "Invalid NFS server."
-  NFS_EXPORT=$(ask "NFS export" "$NFS_EXPORT"); valid_path "$NFS_EXPORT" || die "Invalid NFS export path."
-  HOST_MOUNT=$(ask "Host mountpoint" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
-  if [[ ${AUTO_MODE:-0} != 1 ]] && [[ -d $HOST_MOUNT ]]; then
+  HOST_MOUNT=$(ask "Existing NFS mountpoint on this host" "$HOST_MOUNT"); valid_path "$HOST_MOUNT" || die "Invalid mountpoint."
+  resolve_nfs_mount
+  printf 'NFS source: %s:%s\n' "$NFS_SERVER" "$NFS_EXPORT"
+  if [[ ${AUTO_MODE:-0} != 1 ]]; then
     detect_media_dirs "$HOST_MOUNT" || true
   fi
   DL_SUB=$(ask "Downloads folder (relative to $HOST_MOUNT)" "$DL_SUB"); valid_sub "$DL_SUB" || die "Invalid downloads folder name."
@@ -215,22 +235,13 @@ configure_advanced(){
   if [[ ! $cores =~ ^[0-9]+$ || ! $ram =~ ^[0-9]+$ || ! $swap =~ ^[0-9]+$ ]] || (( cores < 1 || cores > 128 || ram < 1024 || ram > 1048576 || swap > 1048576 )); then die "Invalid resource values."; fi
   host=$(ask "Container hostname" "mediarium"); [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "Invalid hostname."
   printf '\nCT %s | %s | %s | NFS %s:%s | UID:GID %s:%s | image %s\n' "$CTID" "$LXC_IP" "$bridge" "$NFS_SERVER" "$NFS_EXPORT" "$PUID" "$PGID" "$IMAGE"
-  warn "Default PUID/PGID 0 matches the root identity tested against your existing NFS mount. The LXC remains unprivileged; changing PUID/PGID requires a separate write test."
+  warn "PUID/PGID 0 is root inside the unprivileged CT (uid 100000 on the host); the NFS server decides what that maps to. The write and hardlink test below checks that it can write."
   confirm "Continue?" || { info "Cancelled; nothing was changed."; return 0; }
 
-  # Reuse an existing host NFS mount. Never create a duplicate mount or edit fstab.
-  mountpoint -q "$HOST_MOUNT" || die "$HOST_MOUNT is not mounted. Mount the TrueNAS export on the Proxmox host first."
-  local src fstype
-  # With x-systemd.automount an autofs mount sits underneath the NFS mount at
-  # the same path, so findmnt reports two entries. Trigger the automount, then
-  # use only the topmost NFS/NFS4 entry.
-  timeout 10s ls -A "$HOST_MOUNT" >/dev/null 2>&1 || true
-  src=$(findmnt -n -t nfs,nfs4 -o SOURCE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
-  fstype=$(findmnt -n -t nfs,nfs4 -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tail -n 1 || true)
-  if [[ $fstype != nfs && $fstype != nfs4 ]]; then
-    die "$HOST_MOUNT has no active NFS mount (found: $(findmnt -n -o FSTYPE --mountpoint "$HOST_MOUNT" 2>/dev/null | tr '\n' ' '))."
-  fi
-  [[ $src == "$NFS_SERVER:$NFS_EXPORT" ]] || die "Unexpected NFS source at $HOST_MOUNT: $src"
+  # Reuse the existing host NFS mount; check it is still the same one.
+  local expected="$NFS_SERVER:$NFS_EXPORT"
+  resolve_nfs_mount
+  [[ "$NFS_SERVER:$NFS_EXPORT" == "$expected" ]] || die "The NFS mount at $HOST_MOUNT changed during setup."
   for d in "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"; do
     [[ -d "$HOST_MOUNT/$d" ]] || die "Required existing media directory missing: $HOST_MOUNT/$d"
   done
@@ -346,7 +357,7 @@ cd $APP_DIR && docker compose config -q && docker compose pull"
   fi
   info "If the setup wizard asks for a setup code, run on this host: pct exec $CTID -- bash -lc 'docker logs mediarium 2>&1 | grep setup_code'"
   info "To change the image tag later, edit the image line in $APP_DIR/docker-compose.yml inside CT $CTID."
-  warn "Existing $HOST_MOUNT NFS mount was reused; this installer did not edit /etc/fstab or TrueNAS ACLs."
+  warn "Existing $HOST_MOUNT NFS mount was reused; this installer did not edit /etc/fstab or NFS server permissions."
 }
 
 # Automatic mode reuses an existing NFS media mount. It never creates a new
@@ -412,7 +423,7 @@ nfs_diagnostics(){
     listing=$(timeout 10s ls -1Ap "$target" 2>&1) || rc=$?
     if (( rc != 0 )); then
       printf '      cannot list contents (exit %s): %s\n' "$rc" "${listing//$'\n'/ }"
-      printf '      root on this host may be squashed by the NAS (check Maproot/Mapall on the NFS share).\n'
+      printf '      root on this host may be squashed by the NFS server (check root squash / maproot settings for the export).\n'
     elif [[ -z $listing ]]; then
       printf '      (empty)\n'
     else
@@ -464,11 +475,13 @@ configure(){
     printf '\nDetected media mount: %s\n' "$HOST_MOUNT"
     printf 'NFS source: %s:%s\n' "$NFS_SERVER" "$NFS_EXPORT"
     printf 'Media folders: %s, %s, %s\n' "$DL_SUB" "$MOVIES_SUB" "$TV_SUB"
-    printf 'Defaults: 4 CPU, 4 GB RAM, 24 GB disk, UID/GID 0:0, Europe/Oslo.\n\n'
+    printf 'Defaults: 4 CPU, 4 GB RAM, 24 GB disk, UID/GID 0:0, timezone %s, DHCP, first free CT ID.\n\n' "$TZ"
   else
     AUTO_MODE=0
     printf '\nADVANCED INSTALLATION\n'
     printf 'All network, storage, permissions and resource settings can be changed.\n\n'
+    discover_mounts
+    if (( ${#MOUNT_CANDIDATES[@]} > 0 )); then HOST_MOUNT=${MOUNT_CANDIDATES[0]%%|*}; fi
   fi
   configure_advanced
   AUTO_MODE=0

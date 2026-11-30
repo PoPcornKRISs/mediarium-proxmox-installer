@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.2 - 2026-11-30
+
+- No setup-specific defaults left: the NFS server and export are always read from the existing mount (Advanced mode no longer asks for them), the timezone defaults to the Proxmox host's, and Advanced mode pre-selects the first detected media mount.
+- Installer messages and README no longer assume TrueNAS; any NFS server works. The README's NFS note now explains the unprivileged UID mapping in general terms, lists Proxmox VE 9 (or 8 with current `lxc-pve`) as a requirement, and documents the runc `ip_unprivileged_port_start` error.
+
 ## 0.8.1 - 2026-11-30
 
 - README and installer messages are now general: removed setup-specific UniFi/VPN instructions.
